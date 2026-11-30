@@ -508,6 +508,30 @@ testthat::test_that("CohortMethod step-by-step wizard recovers an invalid parame
   testthat::expect_equal(sum(prompts == "Risk window start (days)"), 2L)
 })
 
+testthat::test_that("noninteractive CohortMethod recovery preserves saved analytic settings", {
+  defaults <- .studyAgentDefaultCohortMethodAnalyticSettings()
+  saved <- defaults
+  saved$profile_name <- "Interrupted wizard recovery"
+  saved$source <- "saved_interactive_wizard"
+  saved$create_study_population$riskWindowStart <- 1L
+  saved$create_study_population$removeDuplicateSubjects <- "keep first"
+  saved$get_db_cohort_method_data$removeDuplicateSubjects <- "remove all"
+  saved$fit_outcome_model$stratified <- TRUE
+
+  recovered <- .studyAgentCollectStepByStepAnalyticSettings(
+    default_settings = defaults,
+    seed_settings = saved,
+    interactive = FALSE
+  )$settings
+
+  testthat::expect_identical(recovered$profile_name, "Interrupted wizard recovery")
+  testthat::expect_identical(recovered$source, "saved_interactive_wizard")
+  testthat::expect_identical(recovered$create_study_population$riskWindowStart, 1L)
+  testthat::expect_identical(recovered$create_study_population$removeDuplicateSubjects, "keep first")
+  testthat::expect_identical(recovered$get_db_cohort_method_data$removeDuplicateSubjects, "remove all")
+  testthat::expect_true(recovered$fit_outcome_model$stratified)
+})
+
 testthat::test_that("incidence no-AI workflow acquires local cohorts and generates scripts", {
   fixture_dir <- tempfile("incidence-no-ai-fixtures-")
   dir.create(fixture_dir, recursive = TRUE)
@@ -530,7 +554,48 @@ testthat::test_that("incidence no-AI workflow acquires local cohorts and generat
   testthat::expect_true(file.exists(file.path(output_dir, "selected-outcome-cohorts", "702.json")))
   testthat::expect_true(file.exists(file.path(output_dir, "analysis-settings", "time_at_risk_settings.json")))
   testthat::expect_true(file.exists(file.path(output_dir, "scripts", "03_generate_cohorts.R")))
+  testthat::expect_true(file.exists(file.path(output_dir, "scripts", "06_diagnostics.R")))
   testthat::expect_true(file.exists(file.path(output_dir, "scripts", "07_incidence_spec.R")))
+  for (script_name in c("03_generate_cohorts.R", "06_diagnostics.R", "07_incidence_spec.R")) {
+    script_lines <- readLines(file.path(output_dir, "scripts", script_name), warn = FALSE)
+    testthat::expect_true(any(grepl("validateStrategusExecutionConfiguration(base_dir)", script_lines, fixed = TRUE)))
+  }
+  incidence_script <- readLines(file.path(output_dir, "scripts", "07_incidence_spec.R"), warn = FALSE)
+  testthat::expect_true(any(grepl(
+    "createOutcomeDef\\(id = as.integer\\(id\\), name = row\\$cohortName\\[1\\], cohortId = as.integer\\(id\\)\\)",
+    incidence_script
+  )))
+  testthat::expect_true(any(grepl("incidence_result_validation.json", incidence_script, fixed = TRUE)))
+  testthat::expect_true(any(grepl("incidence_zero_outcome_validation.sql", incidence_script, fixed = TRUE)))
+  testthat::expect_true(any(grepl("ANALYTICAL REVIEW REQUIRED", incidence_script, fixed = TRUE)))
+  testthat::expect_true(any(grepl("results_acceptable_for_final_interpretation", incidence_script, fixed = TRUE)))
+  testthat::expect_true(any(grepl("EXECUTION REVIEW REQUIRED", incidence_script, fixed = TRUE)))
+  testthat::expect_silent(parse(file = file.path(output_dir, "scripts", "07_incidence_spec.R")))
+  generated_expressions <- as.list(parse(file = file.path(output_dir, "scripts", "07_incidence_spec.R")))
+  validation_definition <- Filter(function(expression) {
+    is.call(expression) && identical(as.character(expression[[1]]), "<-") &&
+      is.symbol(expression[[2]]) && identical(as.character(expression[[2]]), "write_incidence_analytical_validation")
+  }, generated_expressions)
+  testthat::expect_length(validation_definition, 1L)
+  validation_root <- tempfile("incidence-zero-outcomes-")
+  validation_results_root <- file.path(validation_root, "results")
+  validation_settings_dir <- file.path(validation_root, "analysis-settings")
+  dir.create(file.path(validation_results_root, "CohortIncidenceModule"), recursive = TRUE)
+  dir.create(validation_settings_dir, recursive = TRUE)
+  utils::write.csv(data.frame(OUTCOMES = c(0L, 0L)), file.path(validation_results_root, "CohortIncidenceModule", "ci_incidence_summary.csv"), row.names = FALSE)
+  validation_environment <- new.env(parent = asNamespace("slashOhdsiStrategusAssistant"))
+  validation_environment$analysis_settings_dir <- validation_settings_dir
+  validation_environment$resolved_results_root <- validation_results_root
+  validation_environment$exec <- list(workDatabaseSchema = "work", cohortTable = "cohort")
+  validation_environment$connectionDetails <- list(dbms = "postgresql")
+  validation_environment$target_ids <- 701L
+  validation_environment$outcome_ids <- 702L
+  eval(validation_definition[[1]], envir = validation_environment)
+  validation <- validation_environment$write_incidence_analytical_validation(list(overall_status = "success"))
+  testthat::expect_identical(validation$analytical_validation_status, "review_required")
+  testthat::expect_true(file.exists(file.path(validation_settings_dir, "incidence_result_validation.json")))
+  validation_sql <- paste(readLines(file.path(validation_settings_dir, "incidence_zero_outcome_validation.sql"), warn = FALSE), collapse = "\n")
+  testthat::expect_match(validation_sql, "INTERVAL'1 day'", fixed = TRUE)
   state <- jsonlite::read_json(file.path(output_dir, "outputs", "study_agent_state.json"), simplifyVector = FALSE)
   testthat::expect_identical(state$acp_capability_status, "disabled_by_user")
   testthat::expect_true(state$skip_phenotype_improvements)
@@ -563,6 +628,17 @@ testthat::test_that("CohortMethod no-AI workflow acquires local cohorts and gene
   testthat::expect_true(file.exists(state$manual_inputs_path))
   testthat::expect_true(file.exists(file.path(output_dir, "scripts", "03_generate_cohorts.R")))
   testthat::expect_true(file.exists(file.path(output_dir, "scripts", "07_cm_spec.R")))
+  for (script_name in c("03_generate_cohorts.R", "06_diagnostics.R", "07_cm_spec.R")) {
+    script_lines <- readLines(file.path(output_dir, "scripts", script_name), warn = FALSE)
+    testthat::expect_true(any(grepl("validateStrategusExecutionConfiguration(base_dir)", script_lines, fixed = TRUE)))
+    testthat::expect_silent(parse(file = file.path(output_dir, "scripts", script_name)))
+  }
+  cm_spec_script <- readLines(file.path(output_dir, "scripts", "07_cm_spec.R"), warn = FALSE)
+  testthat::expect_true(any(grepl("strategus_execution_progress.json", cm_spec_script, fixed = TRUE)))
+  testthat::expect_true(any(grepl("noiseLevel = 'quiet'", cm_spec_script, fixed = TRUE)))
+  testthat::expect_true(any(grepl("RStudio Escape or terminal Ctrl+C", cm_spec_script, fixed = TRUE)))
+  testthat::expect_true(any(grepl("results_acceptable_for_final_interpretation", cm_spec_script, fixed = TRUE)))
+  testthat::expect_true(any(grepl("EXECUTION REVIEW REQUIRED", cm_spec_script, fixed = TRUE)))
   testthat::expect_identical(state$acp_capability_status, "disabled_by_user")
   testthat::expect_true(state$skip_phenotype_improvements)
   testthat::expect_identical(state$analytic_settings_mode, "step_by_step")

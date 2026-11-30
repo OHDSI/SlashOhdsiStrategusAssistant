@@ -1176,33 +1176,35 @@
   tryCatch({
     section_paths <- .studyAgentAnalyticSettingsSectionPaths()
     working <- .studyAgentDeepMerge(default_settings, normalize_seed(seed_settings))
-    working <- .studyAgentSetNestedValue(
-      working,
-      "get_db_cohort_method_data.removeDuplicateSubjects",
-      .studyAgentGetNestedValue(default_settings, "get_db_cohort_method_data.removeDuplicateSubjects")
-    )
-    working <- .studyAgentSetNestedValue(
-      working,
-      "create_ps.estimator",
-      .studyAgentGetNestedValue(default_settings, "create_ps.estimator")
-    )
-    working <- .studyAgentSetNestedValue(
-      working,
-      "create_ps.errorOnHighCorrelation",
-      isTRUE(.studyAgentGetNestedValue(default_settings, "create_ps.errorOnHighCorrelation"))
-    )
-    working <- .studyAgentSetNestedValue(
-      working,
-      "create_ps.useRegularization",
-      isTRUE(.studyAgentGetNestedValue(default_settings, "create_ps.useRegularization"))
-    )
-    working <- .studyAgentSetNestedValue(
-      working,
-      "stratify_by_ps.baseSelection",
-      .studyAgentGetNestedValue(default_settings, "stratify_by_ps.baseSelection")
-    )
-    working$source <- "manual_shell"
-    working$customized_sections <- character(0)
+    if (isTRUE(interactive)) {
+      working <- .studyAgentSetNestedValue(
+        working,
+        "get_db_cohort_method_data.removeDuplicateSubjects",
+        .studyAgentGetNestedValue(default_settings, "get_db_cohort_method_data.removeDuplicateSubjects")
+      )
+      working <- .studyAgentSetNestedValue(
+        working,
+        "create_ps.estimator",
+        .studyAgentGetNestedValue(default_settings, "create_ps.estimator")
+      )
+      working <- .studyAgentSetNestedValue(
+        working,
+        "create_ps.errorOnHighCorrelation",
+        isTRUE(.studyAgentGetNestedValue(default_settings, "create_ps.errorOnHighCorrelation"))
+      )
+      working <- .studyAgentSetNestedValue(
+        working,
+        "create_ps.useRegularization",
+        isTRUE(.studyAgentGetNestedValue(default_settings, "create_ps.useRegularization"))
+      )
+      working <- .studyAgentSetNestedValue(
+        working,
+        "stratify_by_ps.baseSelection",
+        .studyAgentGetNestedValue(default_settings, "stratify_by_ps.baseSelection")
+      )
+      working$source <- "manual_shell"
+      working$customized_sections <- character(0)
+    }
 
     show_section <- function(label) {
       if (isTRUE(interactive) && !is.null(io$section_header)) {
@@ -1515,7 +1517,7 @@
     default_settings,
     list(fit_outcome_model = outcome_model_defaults)
   )
-  keep_outcome_defaults <- !isTRUE(interactive)
+  keep_outcome_defaults <- FALSE
   if (isTRUE(interactive)) {
     keep_outcome_defaults <- .studyAgentPromptKeepDefaults(
       "For the remaining outcome model settings, keep the defaults or choose each option yourself?",
@@ -1539,7 +1541,7 @@
       )
     }
   }
-  if (isTRUE(keep_outcome_defaults)) {
+  if (isTRUE(interactive) && isTRUE(keep_outcome_defaults)) {
     working <- .studyAgentSetNestedValue(working, "fit_outcome_model.stratified", isTRUE(outcome_model_defaults$stratified))
     working <- .studyAgentSetNestedValue(working, "fit_outcome_model.useCovariates", isTRUE(outcome_model_defaults$useCovariates))
     working <- .studyAgentSetNestedValue(working, "fit_outcome_model.inversePtWeighting", isTRUE(outcome_model_defaults$inversePtWeighting))
@@ -4710,10 +4712,16 @@ Available exploration commands
   cached_inputs <- NULL
   cached_inputs <- NULL
   cached_manual_intent <- NULL
-  if (isTRUE(resume) && file.exists(manual_inputs_path)) {
+  restore_cached_inputs <- file.exists(manual_inputs_path) &&
+    !isTRUE(reset) &&
+    (isTRUE(resume) || !isTRUE(interactive))
+  if (isTRUE(restore_cached_inputs)) {
     cached_inputs <- tryCatch(read_json(manual_inputs_path), error = function(e) {
       stop(sprintf("Failed to read cached manual inputs at %s: %s", manual_inputs_path, conditionMessage(e)))
     })
+    if (!isTRUE(interactive) && !isTRUE(resume)) {
+      message("Non-interactive recovery is preserving saved CohortMethod inputs from: ", manual_inputs_path)
+    }
   }
   if (isTRUE(resume) && file.exists(manual_intent_path)) {
     cached_manual_intent <- tryCatch(read_json(manual_intent_path), error = function(e) {
@@ -5960,7 +5968,7 @@ Available exploration commands
 
   effective_analytic_settings <- list(
     profile_name = merge_or_default(default_analytic_settings$profile_name, cached_analytics$profile_name),
-    source = "manual_shell",
+    source = merge_or_default("manual_shell", cached_analytics$source),
     customized_sections = character(0),
     get_db_cohort_method_data = list(
       studyStartDate = merge_or_default(
@@ -7163,6 +7171,7 @@ Keeper review saved: %s reviewed row(s)
         }
         cat(sprintf("Keeper concept-set state saved to: %s
 ", keeper_concept_set_state_path))
+        cat("No completed Keeper result should be assumed. Inspect the saved state and any generated domain artifacts, then rerun Keeper review and choose to reuse generated artifacts, or run scripts/04_keeper_concept_sets.R after correcting the error.\n")
       } else {
         keeper_concept_set_ran <- TRUE
         cat(sprintf("Keeper concept-set state saved to: %s
@@ -7390,6 +7399,7 @@ Keeper review saved: %s reviewed row(s)
     "`%||%` <- function(x, y) if (is.null(x)) y else x",
     "",
     sprintf("base_dir <- '%s'", base_dir),
+    "slashOhdsiStrategusAssistant::validateStrategusExecutionConfiguration(base_dir)",
     "selected_dir <- file.path(base_dir, 'selected-cohorts')",
     "patched_dir <- file.path(base_dir, 'patched-cohorts')",
     "cohort_csv <- file.path(selected_dir, 'Cohorts.csv')",
@@ -7578,6 +7588,7 @@ Keeper review saved: %s reviewed row(s)
     package_loader_lines,
     "",
     sprintf("base_dir <- '%s'", base_dir),
+    "slashOhdsiStrategusAssistant::validateStrategusExecutionConfiguration(base_dir)",
     "selected_dir <- file.path(base_dir, 'selected-cohorts')",
     "patched_dir <- file.path(base_dir, 'patched-cohorts')",
     "cohort_csv <- file.path(selected_dir, 'Cohorts.csv')",
@@ -7639,6 +7650,7 @@ Keeper review saved: %s reviewed row(s)
     package_loader_lines,
     "",
     sprintf("base_dir <- '%s'", base_dir),
+    "slashOhdsiStrategusAssistant::validateStrategusExecutionConfiguration(base_dir)",
     "output_dir <- file.path(base_dir, 'outputs')",
     "analysis_settings_dir <- file.path(base_dir, 'analysis-settings')",
     "selected_dir <- file.path(base_dir, 'selected-cohorts')",
@@ -7876,11 +7888,21 @@ Keeper review saved: %s reviewed row(s)
     "} else {",
     "  Cyclops::createPrior(priorType = 'none')",
     "}",
+    "psControl <- Cyclops::createControl(",
+    "  noiseLevel = 'quiet',",
+    "  cvType = 'auto',",
+    "  seed = 1,",
+    "  resetCoefficients = TRUE,",
+    "  tolerance = 2e-07,",
+    "  cvRepetitions = 10,",
+    "  startingVariance = 0.01",
+    ")",
     "createPsArgs <- if (identical(psAdjustmentStrategy, 'none') && identical(psTrimmingStrategy, 'none')) NULL else CohortMethod::createCreatePsArgs(",
     "  estimator = psDefaults$estimator,",
     "  maxCohortSizeForFitting = psDefaults$maxCohortSizeForFitting,",
     "  errorOnHighCorrelation = isTRUE(psDefaults$errorOnHighCorrelation %||% FALSE),",
-    "  prior = psPrior",
+    "  prior = psPrior,",
+    "  control = psControl",
     ")",
     "trimByPsArgs <- NULL",
     "if (identical(psTrimmingStrategy, 'by_percent')) {",
@@ -7983,6 +8005,35 @@ Keeper review saved: %s reviewed row(s)
     "execution_settings_path <- file.path(base_dir, 'strategus-execution-settings.json')",
     "connectionDetails <- slashOhdsiStrategusAssistant::createStrategusConnectionDetails(path = db_details_path)",
     "exec <- slashOhdsiStrategusAssistant::createStrategusExecutionSettings(path = execution_settings_path)",
+    "execution_progress_path <- file.path(analysis_settings_dir, 'strategus_execution_progress.json')",
+    "execution_log_path <- as.character(exec$executionSettings$logFileName %||% '')",
+    "write_execution_progress <- function(status, phase, detail = NULL) {",
+    "  payload <- list(",
+    "    status = as.character(status),",
+    "    phase = as.character(phase),",
+    "    detail = if (is.null(detail)) NULL else as.character(detail),",
+    "    updated_at = format(Sys.time(), tz = 'UTC', usetz = TRUE),",
+    "    strategus_log_path = execution_log_path,",
+    "    ps_max_cohort_size_for_fitting = psDefaults$maxCohortSizeForFitting,",
+    "    ps_regularization = isTRUE(psDefaults$useRegularization %||% TRUE),",
+    "    ps_cross_validation_repetitions = 10L",
+    "  )",
+    "  jsonlite::write_json(payload, execution_progress_path, pretty = TRUE, auto_unbox = TRUE, null = 'null')",
+    "  invisible(payload)",
+    "}",
+    "execution_progress <- new.env(parent = emptyenv())",
+    "execution_progress$ps_notice_emitted <- FALSE",
+    "handle_execution_message <- function(condition) {",
+    "  text <- conditionMessage(condition)",
+    "  if (grepl('Tidying covariates', text, fixed = TRUE) && !isTRUE(execution_progress$ps_notice_emitted)) {",
+    "    execution_progress$ps_notice_emitted <- TRUE",
+    "    write_execution_progress('running', 'propensity_score_fitting', 'Cyclops is fitting the regularized propensity-score model and cross-validation.')",
+    "    cat('\nStudy Agent: propensity-score fitting has begun. Sustained CPU use can be expected for this data-dependent Cyclops optimization.\n')",
+    "    cat('The R console cannot accept commands while this native fit is running. Monitor the Strategus log or progress JSON from a second session if needed.\n\n')",
+    "  } else if (grepl('Creating propensity scores took', text, fixed = TRUE)) {",
+    "    write_execution_progress('running', 'propensity_score_fitting_complete', text)",
+    "  }",
+    "}",
     "resolve_path <- function(path) {",
     "  path <- trimws(as.character(path %||% \"\"))",
     "  if (!nzchar(path)) stop(\"Configured execution root must not be empty.\")",
@@ -8023,24 +8074,59 @@ Keeper review saved: %s reviewed row(s)
     "  } else {",
     "    'mixed'",
     "  }",
-    "  list(overall_status = overall_status, results_root = resolved_results_root, work_root = resolved_work_root, modules = modules)",
+    "  failed_modules <- Filter(function(item) as.character(item$status %||% '') %in% c('FAILED', 'ERROR'), modules)",
+    "  successful_modules <- Filter(function(item) as.character(item$status %||% '') %in% c('SUCCESS', 'COMPLETED'), modules)",
+    "  assessment <- if (length(failed_modules)) list(",
+    "    execution_completeness = 'partial',",
+    "    results_acceptable_for_final_interpretation = FALSE,",
+    "    failed_modules = vapply(failed_modules, function(item) as.character(item$module_name %||% ''), character(1)),",
+    "    successful_modules = vapply(successful_modules, function(item) as.character(item$module_name %||% ''), character(1)),",
+    "    impact_statement = 'One or more requested Strategus modules failed. Later module outputs may be available, but the combined study execution is incomplete and requires review before results are accepted.'",
+    "  ) else list(execution_completeness = 'complete', results_acceptable_for_final_interpretation = TRUE, failed_modules = character(0), successful_modules = vapply(successful_modules, function(item) as.character(item$module_name %||% ''), character(1)))",
+    "  list(overall_status = overall_status, results_root = resolved_results_root, work_root = resolved_work_root, modules = modules, assessment = assessment)",
     "}",
     "resolved_results_root <- validate_execution_root('resultsFolder', exec$resultsFolder %||% '')",
     "resolved_work_root <- validate_execution_root('workFolder', exec$workFolder %||% '')",
     "message('Strategus execution roots:')",
     "message('  resultsFolder: ', resolved_results_root)",
     "message('  workFolder: ', resolved_work_root)",
+    "message('CohortMethod execution is starting. Long-running propensity-score fitting is expected for some studies.')",
+    "message('  Strategus log: ', if (nzchar(execution_log_path)) execution_log_path else '<created by Strategus when execution begins>')",
+    "message('  Progress status: ', execution_progress_path)",
+    "message('  PS fitting cap per arm: ', as.integer(psDefaults$maxCohortSizeForFitting %||% 0L), '; regularization: ', isTRUE(psDefaults$useRegularization %||% TRUE), '; cross-validation repetitions: 10')",
+    "message('  To stop: use RStudio Escape or terminal Ctrl+C, wait for R to return, then inspect artifacts before rerunning this script or retrying cm_spec through the workflow menu.')",
+    "write_execution_progress('running', 'strategus_execution_started', 'Strategus is executing CohortMethod, CohortIncidence, and characterization modules.')",
     "",
-    "result <- Strategus::execute(",
-    "  connectionDetails = connectionDetails,",
-    "  analysisSpecifications = analysisSpecifications,",
-    "  executionSettings = exec$executionSettings",
+    "result <- tryCatch(",
+    "  withCallingHandlers(",
+    "    Strategus::execute(",
+    "      connectionDetails = connectionDetails,",
+    "      analysisSpecifications = analysisSpecifications,",
+    "      executionSettings = exec$executionSettings",
+    "    ),",
+    "    message = handle_execution_message",
+    "  ),",
+    "  interrupt = function(e) {",
+    "    write_execution_progress('interrupted', 'execution_interrupted', 'Execution was interrupted by the user. Partial artifacts require review before retry.')",
+    "    message('CohortMethod execution was interrupted. Do not treat partial output as valid; inspect artifacts before rerunning this script or retrying cm_spec through the workflow menu.')",
+    "    stop(e)",
+    "  },",
+    "  error = function(e) {",
+    "    write_execution_progress('failed', 'execution_failed', conditionMessage(e))",
+    "    stop(e)",
+    "  }",
     ")",
     "",
     "result_path <- file.path(analysis_settings_dir, 'strategus_execute_result.rds')",
     "saveRDS(result, result_path)",
     "summary_path <- file.path(analysis_settings_dir, 'strategus_execute_summary.json')",
-    "jsonlite::write_json(summarize_execute_result(result), summary_path, pretty = TRUE, auto_unbox = TRUE, null = 'null')",
+    "execution_summary <- summarize_execute_result(result)",
+    "jsonlite::write_json(execution_summary, summary_path, pretty = TRUE, auto_unbox = TRUE, null = 'null')",
+    "write_execution_progress(if (identical(execution_summary$overall_status, 'success')) 'completed' else 'completed_with_failures', 'execution_complete', execution_summary$overall_status)",
+    "if (!isTRUE(execution_summary$assessment$results_acceptable_for_final_interpretation)) {",
+    "  failed_names <- paste(execution_summary$assessment$failed_modules %||% character(0), collapse = ', ')",
+    "  warning(paste0('EXECUTION REVIEW REQUIRED: ', execution_summary$assessment$impact_statement, if (nzchar(failed_names)) paste0(' Failed module(s): ', failed_names, '.') else ''), call. = FALSE)",
+    "}",
     "message('Strategus execution result saved to: ', result_path)",
     "message('Strategus execution summary saved to: ', summary_path)",
     ""
@@ -8158,7 +8244,7 @@ Keeper review saved: %s reviewed row(s)
   }
   if (identical(state$keeper_concept_set_status %||% "not_run", "ok")) {
     build_completed_steps <- c(build_completed_steps, "keeper_concept_sets")
-  } else if (identical(state$keeper_concept_set_status %||% "not_run", "error")) {
+  } else if ((state$keeper_concept_set_status %||% "not_run") %in% c("error", "interrupted")) {
     build_failed_steps <- c(build_failed_steps, "keeper_concept_sets")
   } else if (!isTRUE(ai_enabled)) {
     build_skipped_steps <- c(build_skipped_steps, "keeper_concept_sets")
@@ -8257,6 +8343,11 @@ Keeper review saved: %s reviewed row(s)
     runtime_state = runtime_state_path
   ))
   }, study_agent_shell_quit = function(condition) {
+    keeper_state_path <- file.path(outputDir, "outputs", "keeper_concept_set_state.json")
+    keeper_state <- tryCatch(if (file.exists(keeper_state_path)) jsonlite::fromJSON(keeper_state_path, simplifyVector = FALSE) else NULL, error = function(e) NULL)
+    if (identical(as.character(keeper_state$status %||% ""), "interrupted")) {
+      message("Keeper concept-set generation was interrupted. Partial artifacts and resume guidance were saved to: ", keeper_state_path)
+    }
     message("Study Agent shell exited. Returning to the R prompt.")
     invisible(list(status = "quit", output_dir = outputDir))
   })

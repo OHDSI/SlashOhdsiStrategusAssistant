@@ -183,6 +183,10 @@
       paste(failed_names, collapse = ", ")
     )
   }
+  impact_statement <- trimws(as.character((summary$assessment %||% list())$impact_statement %||% ""))
+  if (identical(overall_status, "partial_failure") && nzchar(impact_statement)) {
+    error_message <- paste(c(error_message, impact_statement), collapse = " ")
+  }
   if (identical(overall_status, "partial_failure")) {
     return(list(status = "completed_with_failures", error = error_message %||% NULL, summary = summary))
   }
@@ -236,6 +240,10 @@
 
   availability <- .studyAgentSlashWorkflowStepRunAvailability(base_dir, step)
   if (!isTRUE(availability$runnable)) stop(as.character(availability$message %||% "Workflow step is not runnable."))
+  database_steps <- c("generate_cohorts", "diagnostics", "incidence_spec", "cm_spec")
+  if (as.character(step_id) %in% database_steps) {
+    validateStrategusExecutionConfiguration(base_dir)
+  }
   script_path <- .studyAgentSlashResolveProjectPath(step$script_path %||% "", base_dir)
 
   started_at <- .studyAgentSlashNowTimestamp()
@@ -261,6 +269,11 @@
   result <- tryCatch({
     sys.source(script_path, envir = exec_env, keep.source = FALSE)
     list(status = "completed", error = NULL)
+  }, interrupt = function(e) {
+    list(
+      status = "interrupted",
+      error = "Execution was interrupted by the user. Inspect partial artifacts before explicitly retrying or resetting this step."
+    )
   }, error = function(e) {
     list(status = "failed", error = .studyAgentSlashSafeConditionMessage(e))
   })
