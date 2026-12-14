@@ -5143,6 +5143,27 @@ Available exploration commands
 
   outcome_statements_default <- combine_statement_list(outcome_statement_default, outcome_statements_default)
 
+  persist_manual_intent <- function() {
+    manual_intent <- list(
+      source = cohort_methods_intent_split_source,
+      intent_split_status = cohort_methods_intent_split_status,
+      intent_split_path = json_string_or_null(if (file.exists(cohort_methods_intent_split_path)) cohort_methods_intent_split_path else NULL),
+      explicit_cohort_ids_supplied = isTRUE(all_cohort_ids_from_function_args),
+      direct_acquisition_mode = isTRUE(direct_acquisition_mode),
+      skip_intent_split_and_recommendation = isTRUE(skip_intent_split_and_recommendation),
+      skip_phenotype_improvements = isTRUE(skip_phenotype_improvements),
+      skip_reason = json_string_or_null(skip_reason),
+      skip_prompt_source = skip_prompt_source,
+      study_intent = studyIntent,
+      target_statement = targetStatement,
+      comparator_statement = comparatorStatement,
+      outcome_statement = outcomeStatement,
+      outcome_statements = as.list(outcomeStatements)
+    )
+    write_json(manual_intent, manual_intent_path)
+    invisible(manual_intent)
+  }
+
   if (isTRUE(skip_intent_split_and_recommendation) && !isTRUE(direct_acquisition_mode)) {
     targetStatement <- target_statement_default
     comparatorStatement <- comparator_statement_default
@@ -5218,6 +5239,11 @@ Available exploration commands
     outcome_statement = outcomeStatement
   )
   if (is_back_signal(studyIntent)) next
+
+  # Persist the reviewed statements before any cohort-source or Atlas action can
+  # fail, so resume starts from the user's latest corrections rather than ACP's
+  # original intent split.
+  persist_manual_intent()
 
   if (isTRUE(interactive)) {
     gate <- readline_with_navigation("Press Enter to continue to target cohort selection, or type /back: ")
@@ -6415,23 +6441,7 @@ Available exploration commands
     as.integer(effective_analytic_settings$covariate_concept_sets$exclude_concept_set_id)
   }
 
-  manual_intent <- list(
-    source = cohort_methods_intent_split_source,
-    intent_split_status = cohort_methods_intent_split_status,
-    intent_split_path = json_string_or_null(if (file.exists(cohort_methods_intent_split_path)) cohort_methods_intent_split_path else NULL),
-    explicit_cohort_ids_supplied = isTRUE(all_cohort_ids_from_function_args),
-    direct_acquisition_mode = isTRUE(direct_acquisition_mode),
-    skip_intent_split_and_recommendation = isTRUE(skip_intent_split_and_recommendation),
-    skip_phenotype_improvements = isTRUE(skip_phenotype_improvements),
-    skip_reason = json_string_or_null(skip_reason),
-    skip_prompt_source = skip_prompt_source,
-    study_intent = studyIntent,
-    target_statement = targetStatement,
-    comparator_statement = comparatorStatement,
-    outcome_statement = outcomeStatement,
-    outcome_statements = as.list(outcomeStatements)
-  )
-  write_json(manual_intent, manual_intent_path)
+  manual_intent <- persist_manual_intent()
 
   manual_inputs <- list(
     study_intent = studyIntent,

@@ -250,6 +250,132 @@ testthat::test_that("invalid concept-set JSON re-prompts and accepts back", {
   testthat::expect_true(transcript$expect_complete())
 })
 
+testthat::test_that("resumed CSV review downloads missing review artifacts", {
+  transcript <- new_shell_transcript(c("csv", "", ""))
+  artifact_dir <- tempfile("resumed-csv-review-")
+  dir.create(artifact_dir, recursive = TRUE)
+  review <- list(
+    status = "needs_concept_review",
+    review_id = "review-1",
+    candidate_count = 1L,
+    review_urls = list(candidates_csv = "https://acp.example/review.csv", manifest = "https://acp.example/manifest.json"),
+    concept_provenance = list(search_runs = list())
+  )
+  downloaded <- character()
+  local_mocked_bindings(
+    .studyAgentSlashAtlasAdvanceMultiReview = function(...) list(status = "not_configured"),
+    .package = "slashOhdsiStrategusAssistant"
+  )
+  local_mocked_bindings(
+    acp_download = function(client, path, destination) {
+      downloaded <<- c(downloaded, path)
+      if (grepl("manifest", path, fixed = TRUE)) {
+        jsonlite::write_json(list(review_id = "review-1"), destination, auto_unbox = TRUE)
+      } else {
+        utils::write.csv(data.frame(
+          concept_set_name = "Baclofen", concept_id = "1", concept_name = "Baclofen", domain = "Drug",
+          standard_concept = "S", standard_concept_status = "standard", assessment_status = "candidate",
+          precision_eligible = "TRUE", relationship_evidence = "direct", review_include_concept = "x",
+          review_include_descendants = "", review_include_mapped = "", review_exclude_concepts = "",
+          review_exclude_descendants = "", review_exclude_mapped = "", check.names = FALSE
+        ), destination, row.names = FALSE)
+      }
+      invisible(destination)
+    },
+    .package = "slashOhdsiAcpClient"
+  )
+
+  result <- .studyAgentSlashPmcReviewHandoff(
+    role_label = "target", narrative = "baclofen users", scope = list(index_event = "baclofen"), review = review,
+    client = slashOhdsiAcpClient::acp_client(check = FALSE), artifact_dir = artifact_dir,
+    imported_definition_dir = tempfile("imports-"), readline_with_navigation = transcript$readline,
+    is_back_signal = function(value) identical(value, "/back"),
+    write_json = function(value, path) jsonlite::write_json(value, path, auto_unbox = TRUE), download = FALSE
+  )
+
+  testthat::expect_identical(result$action, "retry")
+  testthat::expect_setequal(downloaded, c("https://acp.example/review.csv", "https://acp.example/manifest.json"))
+  testthat::expect_true(file.exists(file.path(artifact_dir, "concept-review.csv")))
+  testthat::expect_true(file.exists(file.path(artifact_dir, "concept-review-manifest.json")))
+  testthat::expect_true(transcript$expect_complete())
+})
+
+testthat::test_that("concept review revise reruns retrieval with only the updated search term", {
+  transcript <- new_shell_transcript(c("revise", "baclofen", "json", "/back"))
+  artifact_dir <- tempfile("revised-concept-review-")
+  dir.create(artifact_dir, recursive = TRUE)
+  review <- list(status = "needs_concept_review", candidate_count = 0L, review_urls = list(), concept_provenance = list(search_runs = list()))
+  revised_scope <- NULL
+  local_mocked_bindings(
+    .studyAgentSlashAtlasAdvanceMultiReview = function(...) list(status = "not_configured"),
+    .studyAgentSlashAcpPhenotypeMakeComputable = function(client, narrative_statement, confirmed_scope, scope, ...) {
+      revised_scope <<- scope
+      review
+    },
+    .package = "slashOhdsiStrategusAssistant"
+  )
+
+  result <- .studyAgentSlashPmcReviewHandoff(
+    role_label = "target", narrative = "new oral baclofen users",
+    scope = list(index_event = "New prescription for oral baclofen", entry_limit = "First"), review = review,
+    client = NULL, artifact_dir = artifact_dir, imported_definition_dir = tempfile("imports-"),
+    readline_with_navigation = transcript$readline, is_back_signal = function(value) identical(value, "/back"),
+    write_json = function(value, path) jsonlite::write_json(value, path, auto_unbox = TRUE)
+  )
+
+  testthat::expect_identical(result$action, "retry")
+  testthat::expect_identical(revised_scope$index_event, "baclofen")
+  testthat::expect_identical(revised_scope$entry_limit, "First")
+  testthat::expect_true(file.exists(file.path(artifact_dir, "concept-review-revised-request.json")))
+  testthat::expect_true(transcript$expect_complete())
+})
+
+testthat::test_that("Atlas review errors return to the saved review instead of ending the shell", {
+  artifact_dir <- tempfile("atlas-review-error-")
+  dir.create(artifact_dir, recursive = TRUE)
+  review <- list(status = "needs_concept_review", candidate_count = 0L, review_urls = list(), concept_provenance = list(search_runs = list()))
+  local_mocked_bindings(
+    .studyAgentSlashAtlasAdvanceMultiReview = function(...) stop("Atlas/WebAPI request failed (HTTP 401)"),
+    .package = "slashOhdsiStrategusAssistant"
+  )
+
+  result <- .studyAgentSlashPmcReviewHandoff(
+    role_label = "target", narrative = "baclofen users", scope = list(index_event = "baclofen"), review = review,
+    client = NULL, artifact_dir = artifact_dir, imported_definition_dir = tempfile("imports-"),
+    readline_with_navigation = function(prompt) stop("No prompt should be requested after Atlas failure."),
+    is_back_signal = function(value) FALSE,
+    write_json = function(value, path) jsonlite::write_json(value, path, auto_unbox = TRUE)
+  )
+
+  testthat::expect_identical(result$action, "retry")
+  testthat::expect_true(file.exists(file.path(artifact_dir, "review-state.json")))
+})
+
+testthat::test_that("CohortMethod checkpoints reviewed statements before cohort acquisition", {
+  output_dir <- tempfile("cohort-method-intent-checkpoint-")
+  answers <- c("", "ACE inhibitor users", "Statin users", "Heart failure", "", "", "")
+  input_provider <- function(prompt) {
+    if (grepl("Source for target cohort", prompt, fixed = TRUE)) {
+      stop("stop after intent checkpoint")
+    }
+    value <- answers[[1L]]
+    answers <<- answers[-1L]
+    value
+  }
+
+  testthat::expect_error(
+    runStrategusCohortMethodsShell(
+      outputDir = output_dir, interactive = TRUE, showBanner = FALSE,
+      checkRuntime = FALSE, aiSupport = "disabled", inputProvider = input_provider
+    ),
+    "stop after intent checkpoint"
+  )
+  saved <- jsonlite::read_json(file.path(output_dir, "outputs", "manual_intent.json"), simplifyVector = FALSE)
+  testthat::expect_identical(saved$target_statement, "ACE inhibitor users")
+  testthat::expect_identical(saved$comparator_statement, "Statin users")
+  testthat::expect_identical(saved$outcome_statement, "Heart failure")
+})
+
 testthat::test_that("incidence role-statement back returns to target entry", {
   transcript <- new_shell_transcript(c("", "ACE inhibitor", "/back"))
   testthat::expect_error(

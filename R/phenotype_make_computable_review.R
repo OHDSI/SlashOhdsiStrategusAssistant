@@ -380,16 +380,29 @@ Atlas cohort draft created from the validated R artifact.
   prompt <- function(text) { x <- trimws(as.character(readline_with_navigation(text) %||% "")); if (is_back(x)) return("/back"); sub("^['\\\"](.*)['\\\"]$", "\\1", x) }
   urls <- review$review_urls %||% list(); csv <- file.path(artifact_dir, "concept-review.csv"); manifest <- file.path(artifact_dir, "concept-review-manifest.json")
   if (!identical(review$status %||% "", "needs_concept_review")) { cat(sprintf("ACP returned %s; inspect %s before retrying.\n", review$status %||% "an unexpected response", artifact_dir)); return(list(action = "retry")) }
-  download_review <- function() {
-    if (!isTRUE(download)) return(invisible(NULL))
-    if (nzchar(as.character(urls$candidates_csv %||% ""))) slashOhdsiAcpClient::acp_download(client, urls$candidates_csv, csv)
-    if (nzchar(as.character(urls$manifest %||% ""))) slashOhdsiAcpClient::acp_download(client, urls$manifest, manifest)
+  download_review <- function(when_missing = FALSE) {
+    if (!isTRUE(download) && !isTRUE(when_missing)) return(invisible(NULL))
+    if (!file.exists(csv) && nzchar(as.character(urls$candidates_csv %||% ""))) {
+      slashOhdsiAcpClient::acp_download(client, urls$candidates_csv, csv)
+    }
+    if (!file.exists(manifest) && nzchar(as.character(urls$manifest %||% ""))) {
+      slashOhdsiAcpClient::acp_download(client, urls$manifest, manifest)
+    }
+    invisible(NULL)
+  }
+  atlas_call <- function(action) {
+    tryCatch(action(), error = function(error) {
+      cat(sprintf("Atlas review could not continue: %s\n", conditionMessage(error)))
+      cat("Your saved concept-review state is unchanged. Check Atlas/WebAPI credentials or connectivity, then choose `resume` or another review option.\n")
+      list(status = "error")
+    })
   }
   .studyAgentSlashPmcSaveState(artifact_dir, role_label, narrative, scope, review, "awaiting_review", write_json)
-  multi_atlas <- .studyAgentSlashAtlasAdvanceMultiReview(
+  multi_atlas <- atlas_call(function() .studyAgentSlashAtlasAdvanceMultiReview(
     role_label, narrative, scope, review, artifact_dir, write_json,
     prompt = prompt, initialize = FALSE
-  )
+  ))
+  if (identical(multi_atlas$status %||% "", "error")) return(list(action = "retry"))
   if (identical(multi_atlas$status %||% "", "accepted")) {
     sets <- multi_atlas$concept_sets
     preview <- unlist(lapply(sets, function(set) lapply(set$items, function(item) list(
@@ -492,12 +505,40 @@ Atlas cohort draft created from the validated R artifact.
     return(.studyAgentSlashPmcReviewHandoff(role_label, narrative, scope, expanded, client, artifact_dir,
       imported_definition_dir, readline_with_navigation, is_back_signal, write_json, download = TRUE))
   }
-  if (identical(action, "later")) { download_review(); return(list(action = "retry")) }
+  if (identical(action, "revise")) {
+    revised_term <- prompt(sprintf("Clinical search term [%s]: ", scope$index_event %||% ""))
+    if (is_back(revised_term)) return(list(action = "retry"))
+    if (!nzchar(revised_term)) {
+      cat("Enter a clinical search term to revise this review.\n")
+      return(list(action = "retry"))
+    }
+    revised_scope <- scope
+    revised_scope$index_event <- revised_term
+    request <- list(narrative_statement = narrative, confirmed_scope = TRUE, scope = revised_scope,
+      concept_review_mode = "required", concept_build_mode = "search_only", review_delivery = "session",
+      candidate_limit = as.integer(review$candidate_limit %||% 20L), concept_sets = list())
+    write_json(request, file.path(artifact_dir, "concept-review-revised-request.json"))
+    revised <- tryCatch(
+      .studyAgentSlashAcpPhenotypeMakeComputable(client, narrative_statement = narrative,
+        confirmed_scope = TRUE, scope = revised_scope, concept_review_mode = "required",
+        review_delivery = "session", candidate_limit = as.integer(review$candidate_limit %||% 20L)),
+      error = function(error) error
+    )
+    if (inherits(revised, "error")) {
+      cat(sprintf("Could not rerun concept retrieval: %s\n", conditionMessage(revised)))
+      return(list(action = "retry"))
+    }
+    write_json(revised, file.path(artifact_dir, "concept-review-revised-response.json"))
+    return(.studyAgentSlashPmcReviewHandoff(role_label, narrative, revised_scope, revised, client, artifact_dir,
+      imported_definition_dir, readline_with_navigation, is_back_signal, write_json, download = TRUE))
+  }
+  if (identical(action, "later")) { download_review(when_missing = TRUE); return(list(action = "retry")) }
   if (identical(action, "atlas") && atlas_action) {
-    multi_atlas <- .studyAgentSlashAtlasAdvanceMultiReview(
+    multi_atlas <- atlas_call(function() .studyAgentSlashAtlasAdvanceMultiReview(
       role_label, narrative, scope, review, artifact_dir, write_json,
       prompt = prompt, initialize = TRUE
-    )
+    ))
+    if (identical(multi_atlas$status %||% "", "error")) return(list(action = "retry"))
     if (identical(multi_atlas$status %||% "", "awaiting_atlas_review")) {
       .studyAgentSlashAtlasPrintLaneInstructions(role_label, narrative, multi_atlas)
       next_step <- tolower(prompt("\nType `resume` after saving in Atlas, or `options` to return to the cohort-source menu: "))
@@ -505,7 +546,8 @@ Atlas cohort draft created from the validated R artifact.
       return(list(action = "retry"))
     }
     if (identical(multi_atlas$status %||% "", "cancelled")) return(list(action = "retry"))
-    handoff <- .studyAgentSlashAtlasCreateReviewHandoff(role_label, narrative, scope, review, artifact_dir, write_json, prompt)
+    handoff <- atlas_call(function() .studyAgentSlashAtlasCreateReviewHandoff(role_label, narrative, scope, review, artifact_dir, write_json, prompt))
+    if (identical(handoff$status %||% "", "error")) return(list(action = "retry"))
     if (is.null(handoff)) return(list(action = "retry"))
     cat(sprintf("\nAtlas review request created for the %s cohort definition.\n", toupper(role_label)))
     cat(sprintf("Working statement: %s\n\n", narrative))
@@ -523,10 +565,18 @@ Atlas cohort draft created from the validated R artifact.
       cat("Type `resume` after saving in Atlas, or `options` to return to the cohort-source menu.\n")
     }
   }
-  if (action %in% c("source", "scope", "revise", "")) return(list(action = "retry"))
+  if (action %in% c("source", "scope", "")) return(list(action = "retry"))
   if (identical(action, "csv") && !zero) {
     if (as.integer(review$candidate_count %||% 0L) > 500L && !identical(prompt("This CSV has more than 500 candidates; Atlas is recommended. Download anyway [type DOWNLOAD]: "), "DOWNLOAD")) return(list(action = "retry"))
-    download_review()
+    downloaded <- tryCatch(download_review(when_missing = TRUE), error = function(error) error)
+    if (inherits(downloaded, "error")) {
+      cat(sprintf("Could not download review files: %s\n", conditionMessage(downloaded)))
+      return(list(action = "retry"))
+    }
+    if (!file.exists(csv) || !file.exists(manifest)) {
+      cat(sprintf("Review files are unavailable locally. Expected CSV: %s; manifest: %s. Retry after ACP review artifacts are available.\n", csv, manifest))
+      return(list(action = "retry"))
+    }
     chosen <- prompt(sprintf("Reviewed CSV path [%s; /back returns to cohort-source selection]: ", csv)); if (is_back(chosen)) return(list(action = "retry")); if (!nzchar(chosen)) chosen <- csv
     converted <- .studyAgentSlashPmcReviewCsv(chosen, manifest, review$review_id %||% ""); sets <- converted$concept_sets; preview <- converted$approval_preview
   } else if (identical(action, "json")) {
