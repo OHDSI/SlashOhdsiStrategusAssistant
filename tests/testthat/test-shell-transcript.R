@@ -75,6 +75,16 @@ testthat::test_that("long source prompts retain the entered response", {
   testthat::expect_true(all(endsWith(framed, "|")))
 })
 
+testthat::test_that("blank yes/no responses visibly confirm the accepted default", {
+  accepted_yes <- utils::capture.output(value_yes <- .studyAgentSlashAnnounceAcceptedDefault(TRUE))
+  accepted_no <- utils::capture.output(value_no <- .studyAgentSlashAnnounceAcceptedDefault(FALSE))
+
+  testthat::expect_true(value_yes)
+  testthat::expect_false(value_no)
+  testthat::expect_identical(accepted_yes, "Accepted default: Yes.")
+  testthat::expect_identical(accepted_no, "Accepted default: No.")
+})
+
 
 testthat::test_that("incidence shell uses its ACP client abstraction for intent splitting", {
   shell_source <- paste(deparse(body(runStrategusIncidenceShell)), collapse = "\n")

@@ -102,6 +102,12 @@ wrap_workflow_dialogue_prompt <- function(prompt) {
   paste0(sprintf(paste0("%", content_width, "s"), "Response "), "|")
 }
 
+.studyAgentSlashAnnounceAcceptedDefault <- function(default) {
+  value <- if (isTRUE(default)) "Yes" else "No"
+  cat(sprintf("Accepted default: %s.\n", value))
+  default
+}
+
 .studyAgentSlashWorkflowDialogueReadInput <- function(input_provider, prompt, console_input = identical(input_provider, readline)) {
   if (!isTRUE(console_input)) {
     return(input_provider(wrap_workflow_dialogue_prompt(prompt)))

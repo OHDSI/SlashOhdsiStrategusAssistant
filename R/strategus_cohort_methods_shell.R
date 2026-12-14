@@ -1754,7 +1754,7 @@ runStrategusCohortMethodsShell <- function(outputDir = "demo-strategus-cohort-me
     if (!isTRUE(interactive)) return(default)
     suffix <- if (default) "[Y/n]" else "[y/N]"
     resp <- tolower(trimws(readline_with_dialogue(sprintf("%s %s ", prompt, suffix))))
-    if (resp == "") return(default)
+    if (resp == "") return(.studyAgentSlashAnnounceAcceptedDefault(default))
     if (resp %in% c("y", "yes")) return(TRUE)
     if (resp %in% c("n", "no")) return(FALSE)
     default
@@ -1766,7 +1766,7 @@ runStrategusCohortMethodsShell <- function(outputDir = "demo-strategus-cohort-me
     resp <- readline_with_navigation(sprintf("%s %s ", prompt, suffix))
     if (is_back_signal(resp)) return(resp)
     resp <- tolower(trimws(as.character(resp %||% "")))
-    if (resp == "") return(default)
+    if (resp == "") return(.studyAgentSlashAnnounceAcceptedDefault(default))
     if (resp %in% c("y", "yes")) return(TRUE)
     if (resp %in% c("n", "no")) return(FALSE)
     default
@@ -1777,7 +1777,7 @@ runStrategusCohortMethodsShell <- function(outputDir = "demo-strategus-cohort-me
     suffix <- if (default) "[Y/n]" else "[y/N]"
     resp <- readline_with_deferred_back(sprintf("%s %s ", prompt, suffix), message)
     resp <- tolower(trimws(as.character(resp %||% "")))
-    if (resp == "") return(default)
+    if (resp == "") return(.studyAgentSlashAnnounceAcceptedDefault(default))
     if (resp %in% c("y", "yes")) return(TRUE)
     if (resp %in% c("n", "no")) return(FALSE)
     default
@@ -2095,7 +2095,7 @@ runStrategusCohortMethodsShell <- function(outputDir = "demo-strategus-cohort-me
       prompt_text <- trimws(as.character(prompt %||% ""))
       rendered_prompt <- if (nzchar(prompt_text)) sprintf("%s %s ", prompt_text, suffix) else sprintf("%s ", suffix)
       entered <- tolower(trimws(readline_with_dialogue(rendered_prompt)))
-      if (entered == "") return(default)
+      if (entered == "") return(.studyAgentSlashAnnounceAcceptedDefault(default))
       if (entered %in% options$yes) return(TRUE)
       if (entered %in% options$no) return(FALSE)
       cat("Please answer with y/yes or n/no.\n")
