@@ -15,6 +15,10 @@ run_supporting_condition_scope_draft <- function(bounds_answers,
           prior_observation_days = 0L, exit_strategy = "observation",
           supporting_condition_term = "major depressive disorder",
           supporting_condition_domain = "Condition",
+          proposed_requirements = list(list(
+            id = "index", text = "Esketamine is the index event.", kind = "index_event",
+            parameters = list(term = "esketamine")
+          )),
           rationale = "One treatment exposure with one indication condition.", warnings = list()
         )))
       }
@@ -105,6 +109,10 @@ test_that("supported ACP scope draft becomes editable checklist defaults", {
           status = "supported", pattern = "single_direct_entry",
           index_event = "Cirrhosis", domain = "Condition", entry_limit = "First",
           prior_observation_days = 365L, exit_strategy = "observation",
+          proposed_requirements = list(
+            list(id = "index", text = "Cirrhosis is the index event.", kind = "index_event", parameters = list(term = "Cirrhosis")),
+            list(id = "sequence", text = "Require cirrhosis after a specified drug exposure.", kind = "temporal_logic", parameters = list())
+          ),
           rationale = "One direct condition event.", warnings = list()
         )))
       }
@@ -133,18 +141,42 @@ test_that("supported ACP scope draft becomes editable checklist defaults", {
   expect_true(any(grepl("Index event OMOP domain \\[Condition\\]", prompts)))
   expect_true(any(grepl("Entry-event limit \\[First\\]", prompts)))
   expect_true(file.exists(file.path(artifact_root, "phenotype-make-computable", "target", "scope-draft-response.json")))
+  handoff <- jsonlite::read_json(file.path(artifact_root, "phenotype-make-computable", "target", "scope-authoring-requirements.json"), simplifyVector = FALSE)
+  expect_identical(handoff$approval, "accepted")
+  expect_identical(handoff$reviewed_requirements[[2L]]$id, "sequence")
+})
+
+test_that("phenotype make-computable runtime forwards the reviewed requirements ledger", {
+  captured <- list()
+  local_mocked_bindings(
+    acp_phenotype_make_computable = function(...) {
+      captured[[length(captured) + 1L]] <<- list(...)
+      list(status = "ok")
+    },
+    .package = "slashOhdsiAcpClient"
+  )
+  client <- slashOhdsiAcpClient::acp_client(check = FALSE)
+  .studyAgentSlashAcpPhenotypeMakeComputable(
+    client, "Oral baclofen", confirmed_scope = TRUE,
+    scope = list(index_event = "baclofen"),
+    reviewed_requirements = list(list(id = "route", text = "Require oral administration.", kind = "route"))
+  )
+  expect_identical(captured[[1L]]$reviewed_requirements[[1L]]$id, "route")
 })
 
 
-test_that("unsupported ACP scope draft leaves the checklist unfilled", {
+test_that("unsupported ACP scope draft requires approval of its ledger before the checklist", {
   artifact_root <- tempfile("scope-draft-none-")
   dir.create(artifact_root, recursive = TRUE)
   on.exit(unlink(artifact_root, recursive = TRUE, force = TRUE), add = TRUE)
-  answers <- c("", "y", "", "cirrhosis", "Condition", "First", "", "", "", "no", "")
+  answers <- c("", "y", "n")
   prompts <- character()
   local_mocked_bindings(
     .studyAgentSlashAcpPhenotypeMakeComputable = function(...) {
-      list(scope_draft = list(status = "needs_clarification", rationale = "Temporal logic needs review."))
+      list(scope_draft = list(
+        status = "needs_clarification", rationale = "Temporal logic needs review.",
+        proposed_requirements = list(list(id = "sequence", text = "Cirrhosis after drug exposure.", kind = "temporal_logic", parameters = list()))
+      ))
     },
     .package = "slashOhdsiStrategusAssistant"
   )
@@ -162,7 +194,8 @@ test_that("unsupported ACP scope draft leaves the checklist unfilled", {
     offer_scope_draft = TRUE
   )
   expect_identical(result$action, "retry")
-  expect_true(any(grepl("Index event clinical term:", prompts, fixed = TRUE)))
+  expect_true(any(grepl("Accept this exact requirements ledger", prompts, fixed = TRUE)))
+  expect_false(file.exists(file.path(artifact_root, "phenotype-make-computable", "target", "confirmed-scope.json")))
 })
 
 
@@ -186,6 +219,7 @@ test_that("drug-plus-condition scope draft requires a human evidence window", {
           prior_observation_days = 0L, exit_strategy = "observation",
           supporting_condition_term = "major depressive disorder",
           supporting_condition_domain = "Condition",
+          proposed_requirements = list(list(id = "index", text = "Esketamine is the index event.", kind = "index_event", parameters = list(term = "esketamine"))),
           rationale = "One treatment exposure with one indication condition.", warnings = list()
         )))
       }
@@ -232,6 +266,7 @@ test_that("condition-plus-Visit scope draft requires an explicit overlap mode", 
           index_event = "acute cystitis", domain = "Condition", entry_limit = "First",
           prior_observation_days = 0L, exit_strategy = "observation",
           visit_term = "emergency room or inpatient visit", visit_domain = "Visit",
+          proposed_requirements = list(list(id = "index", text = "Acute cystitis is the index event.", kind = "index_event", parameters = list(term = "acute cystitis"))),
           rationale = "One Condition event with one Visit restriction.", warnings = list()
         )))
       }

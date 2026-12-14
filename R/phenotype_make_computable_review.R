@@ -36,11 +36,13 @@
   }
 }
 
-.studyAgentSlashPmcSaveState <- function(artifact_dir, role_label, narrative, scope, review, status, write_json) {
+.studyAgentSlashPmcSaveState <- function(artifact_dir, role_label, narrative, scope, review, status, write_json, reviewed_requirements = list()) {
   write_json(list(schema_version = 1L, status = status, role_label = role_label,
     narrative_statement = narrative, scope = scope, review = review,
+    reviewed_requirements = reviewed_requirements,
     artifacts = list(candidate_csv = "concept-review.csv", manifest = "concept-review-manifest.json",
-      approval = "concept-set-approval.json", emission = "emission-response.json")),
+      requirements = "scope-authoring-requirements.json", approval = "concept-set-approval.json",
+      emission = "emission-response.json")),
     .studyAgentSlashPmcStatePath(artifact_dir))
 }
 
@@ -311,8 +313,14 @@
 }
 
 .studyAgentSlashPmcEmit <- function(client, narrative, scope, concept_sets, artifact_dir, imported_definition_dir, write_json, readline_with_navigation = readline, approval_path = file.path(artifact_dir, "concept-set-approval.json"), role_label = "cohort") {
+  requirement_ledger <- tryCatch(
+    jsonlite::read_json(file.path(artifact_dir, "scope-authoring-requirements.json"), simplifyVector = FALSE),
+    error = function(e) list()
+  )
+  reviewed_requirements <- requirement_ledger$reviewed_requirements %||% list()
   emitted <- .studyAgentSlashAcpPhenotypeMakeComputable(client, narrative_statement = narrative, confirmed_scope = TRUE,
-    scope = scope, concept_review_mode = "provided_only", concept_sets = concept_sets)
+    scope = scope, concept_review_mode = "provided_only", concept_sets = concept_sets,
+    reviewed_requirements = reviewed_requirements)
   write_json(emitted, file.path(artifact_dir, "emission-response.json"))
   if (!identical(emitted$status %||% "", "ok")) { cat(sprintf("ACP did not emit a definition (%s); review state is preserved in %s.\n", emitted$status %||% "unknown", artifact_dir)); return(list(action = "retry")) }
   validation <- emitted$validation %||% list(); server_environment <- validation$r_environment %||% list()
@@ -373,7 +381,7 @@ Atlas cohort draft created from the validated R artifact.
   list(action = "handled", imported = list(imported), selected_source_ids = imported$source_id, selected_ids = imported$cohort_definition_id, records = list(imported$metadata))
 }
 
-.studyAgentSlashPmcReviewHandoff <- function(role_label, narrative, scope, review, client, artifact_dir, imported_definition_dir, readline_with_navigation, is_back_signal, write_json, download = TRUE) {
+.studyAgentSlashPmcReviewHandoff <- function(role_label, narrative, scope, review, client, artifact_dir, imported_definition_dir, readline_with_navigation, is_back_signal, write_json, download = TRUE, reviewed_requirements = list()) {
   is_back <- function(x) {
     is_back_signal(x) || tolower(trimws(as.character(x %||% ""))) %in% c("back", "/back")
   }
@@ -397,7 +405,7 @@ Atlas cohort draft created from the validated R artifact.
       list(status = "error")
     })
   }
-  .studyAgentSlashPmcSaveState(artifact_dir, role_label, narrative, scope, review, "awaiting_review", write_json)
+  .studyAgentSlashPmcSaveState(artifact_dir, role_label, narrative, scope, review, "awaiting_review", write_json, reviewed_requirements)
   multi_atlas <- atlas_call(function() .studyAgentSlashAtlasAdvanceMultiReview(
     role_label, narrative, scope, review, artifact_dir, write_json,
     prompt = prompt, initialize = FALSE
@@ -496,14 +504,17 @@ Atlas cohort draft created from the validated R artifact.
     requested_limit <- if (identical(action, "full")) max_exact else 500L
     request <- list(narrative_statement = narrative, confirmed_scope = TRUE, scope = scope,
       concept_review_mode = "required", concept_build_mode = "search_only", review_delivery = "session",
-      candidate_limit = as.integer(requested_limit), concept_sets = list())
+      candidate_limit = as.integer(requested_limit), concept_sets = list(),
+      reviewed_requirements = reviewed_requirements)
     write_json(request, file.path(artifact_dir, "concept-review-expanded-request.json"))
     expanded <- .studyAgentSlashAcpPhenotypeMakeComputable(client, narrative_statement = narrative,
       confirmed_scope = TRUE, scope = scope, concept_review_mode = "required",
-      review_delivery = "session", candidate_limit = requested_limit)
+      review_delivery = "session", candidate_limit = requested_limit,
+      reviewed_requirements = reviewed_requirements)
     write_json(expanded, file.path(artifact_dir, "concept-review-expanded-response.json"))
     return(.studyAgentSlashPmcReviewHandoff(role_label, narrative, scope, expanded, client, artifact_dir,
-      imported_definition_dir, readline_with_navigation, is_back_signal, write_json, download = TRUE))
+      imported_definition_dir, readline_with_navigation, is_back_signal, write_json, download = TRUE,
+      reviewed_requirements = reviewed_requirements))
   }
   if (identical(action, "revise")) {
     revised_term <- prompt(sprintf("Clinical search term [%s]: ", scope$index_event %||% ""))
@@ -516,12 +527,14 @@ Atlas cohort draft created from the validated R artifact.
     revised_scope$index_event <- revised_term
     request <- list(narrative_statement = narrative, confirmed_scope = TRUE, scope = revised_scope,
       concept_review_mode = "required", concept_build_mode = "search_only", review_delivery = "session",
-      candidate_limit = as.integer(review$candidate_limit %||% 20L), concept_sets = list())
+      candidate_limit = as.integer(review$candidate_limit %||% 20L), concept_sets = list(),
+      reviewed_requirements = reviewed_requirements)
     write_json(request, file.path(artifact_dir, "concept-review-revised-request.json"))
     revised <- tryCatch(
       .studyAgentSlashAcpPhenotypeMakeComputable(client, narrative_statement = narrative,
         confirmed_scope = TRUE, scope = revised_scope, concept_review_mode = "required",
-        review_delivery = "session", candidate_limit = as.integer(review$candidate_limit %||% 20L)),
+        review_delivery = "session", candidate_limit = as.integer(review$candidate_limit %||% 20L),
+        reviewed_requirements = reviewed_requirements),
       error = function(error) error
     )
     if (inherits(revised, "error")) {
@@ -530,7 +543,8 @@ Atlas cohort draft created from the validated R artifact.
     }
     write_json(revised, file.path(artifact_dir, "concept-review-revised-response.json"))
     return(.studyAgentSlashPmcReviewHandoff(role_label, narrative, revised_scope, revised, client, artifact_dir,
-      imported_definition_dir, readline_with_navigation, is_back_signal, write_json, download = TRUE))
+      imported_definition_dir, readline_with_navigation, is_back_signal, write_json, download = TRUE,
+      reviewed_requirements = reviewed_requirements))
   }
   if (identical(action, "later")) { download_review(when_missing = TRUE); return(list(action = "retry")) }
   if (identical(action, "atlas") && atlas_action) {
@@ -614,11 +628,11 @@ Atlas cohort draft created from the validated R artifact.
     state <- tryCatch(jsonlite::read_json(state_path, simplifyVector = FALSE), error = function(e) NULL)
     if (is.list(state) && identical(state$status %||% "", "awaiting_review")) {
       if (isTRUE(resume_saved_review)) {
-        return(.studyAgentSlashPmcReviewHandoff(role_label, state$narrative_statement, state$scope, state$review, client, artifact_dir, imported_definition_dir, readline_with_navigation, is_back_signal, write_json, download = FALSE))
+        return(.studyAgentSlashPmcReviewHandoff(role_label, state$narrative_statement, state$scope, state$review, client, artifact_dir, imported_definition_dir, readline_with_navigation, is_back_signal, write_json, download = FALSE, reviewed_requirements = state$reviewed_requirements %||% list()))
       }
       choice <- tolower(trimws(as.character(readline_with_navigation(sprintf("Saved %s review found\n  Options: `resume` continue the saved review (default), `new` start a new definition, `source` choose another source, or `/back`: ", role_label)) %||% "")))
       if (is_back_signal(choice)) return(choice)
-      if (choice %in% c("resume", "")) return(.studyAgentSlashPmcReviewHandoff(role_label, state$narrative_statement, state$scope, state$review, client, artifact_dir, imported_definition_dir, readline_with_navigation, is_back_signal, write_json, download = FALSE))
+      if (choice %in% c("resume", "")) return(.studyAgentSlashPmcReviewHandoff(role_label, state$narrative_statement, state$scope, state$review, client, artifact_dir, imported_definition_dir, readline_with_navigation, is_back_signal, write_json, download = FALSE, reviewed_requirements = state$reviewed_requirements %||% list()))
       if (identical(choice, "source")) return(list(action = "retry"))
     }
   }
