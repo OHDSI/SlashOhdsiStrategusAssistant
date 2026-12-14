@@ -5318,7 +5318,13 @@ Available exploration commands
       statement = targetStatement
     )
   } else {
-    .studyAgentSlashPrintCohortRoleSummary("target", list(target = targetStatement, comparator = comparatorStatement, outcome = outcomeStatement))
+    set_dialogue_context("target_selection", "target", context = list(
+      study_intent = studyIntent,
+      target_statement = targetStatement,
+      comparator_statement = comparatorStatement,
+      outcome_statements = outcomeStatements
+    ))
+    .studyAgentSlashPrintCohortRoleSummary("target", list(target = targetStatement, comparator = comparatorStatement, outcome = outcomeStatements))
     target_source_mode <- choose_selection_source_mode("target", allow_index = isTRUE(ai_enabled) && (!isTRUE(skip_intent_split_and_recommendation) || isTRUE(direct_acquisition_mode)))
     if (is_back_signal(target_source_mode)) next
 
@@ -5500,7 +5506,13 @@ Available exploration commands
       statement = comparatorStatement
     )
   } else {
-    .studyAgentSlashPrintCohortRoleSummary("comparator", list(target = targetStatement, comparator = comparatorStatement, outcome = outcomeStatement))
+    set_dialogue_context("comparator_selection", "comparator", context = list(
+      study_intent = studyIntent,
+      target_statement = targetStatement,
+      comparator_statement = comparatorStatement,
+      outcome_statements = outcomeStatements
+    ))
+    .studyAgentSlashPrintCohortRoleSummary("comparator", list(target = targetStatement, comparator = comparatorStatement, outcome = outcomeStatements))
     comparator_source_mode <- choose_selection_source_mode("comparator", allow_index = isTRUE(ai_enabled) && (!isTRUE(skip_intent_split_and_recommendation) || isTRUE(direct_acquisition_mode)))
     if (is_back_signal(comparator_source_mode)) next
 
@@ -5632,7 +5644,13 @@ Available exploration commands
       statement = outcomeStatement
     ))
   } else {
-    .studyAgentSlashPrintCohortRoleSummary("outcome", list(target = targetStatement, comparator = comparatorStatement, outcome = outcomeStatement))
+    set_dialogue_context("outcome_selection", "outcome", context = list(
+      study_intent = studyIntent,
+      target_statement = targetStatement,
+      comparator_statement = comparatorStatement,
+      outcome_statements = outcomeStatements
+    ))
+    .studyAgentSlashPrintCohortRoleSummary("outcome", list(target = targetStatement, comparator = comparatorStatement, outcome = outcomeStatements))
     outcome_source_mode <- choose_selection_source_mode("outcome", allow_index = isTRUE(ai_enabled) && (!isTRUE(skip_intent_split_and_recommendation) || isTRUE(direct_acquisition_mode)))
     if (is_back_signal(outcome_source_mode)) next
 

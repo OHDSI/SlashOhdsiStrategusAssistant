@@ -263,12 +263,21 @@
 
 .studyAgentSlashPrintCohortRoleSummary <- function(active_role, role_statements) {
   statements <- role_statements %||% list()
-  values <- vapply(statements, function(value) trimws(as.character(value %||% "")), character(1))
-  values <- values[nzchar(values)]
-  if (length(values) == 0) return(invisible(NULL))
+  statements <- lapply(statements, function(value) {
+    values <- trimws(as.character(value %||% ""))
+    values[nzchar(values)]
+  })
+  statements <- statements[lengths(statements) > 0]
+  if (length(statements) == 0) return(invisible(NULL))
   cat("\nStudy plan\n")
-  for (role in names(values)) {
-    cat(sprintf("  %s: %s\n", tools::toTitleCase(gsub("_", " ", role)), values[[role]]))
+  for (role in names(statements)) {
+    values <- statements[[role]]
+    label <- tools::toTitleCase(gsub("_", " ", role))
+    if (identical(role, "outcome") && length(values) > 1) {
+      for (i in seq_along(values)) cat(sprintf("  Outcome %s: %s\n", i, values[[i]]))
+    } else {
+      for (value in values) cat(sprintf("  %s: %s\n", label, value))
+    }
   }
   cat(sprintf("Now selecting the %s cohort.\n", active_role))
   invisible(NULL)

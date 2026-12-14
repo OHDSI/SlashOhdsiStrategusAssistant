@@ -168,6 +168,45 @@ testthat::test_that("empty CohortMethod recommendations return to the source men
   testthat::expect_match(tail(transcript$prompts(), 1L), "Source for target cohort", fixed = TRUE)
 })
 
+testthat::test_that("CohortMethod study plan retains every reviewed outcome and guidance uses cohort selection", {
+  transcript <- new_shell_transcript(c(
+    "", "ACE inhibitor", "Statins", "Falls", "yes", "Fractures", "", "", "",
+    "/ohdsi are both outcomes retained?", "/quit"
+  ))
+  dialogue_contexts <- list()
+  fixture <- function(flow_name, body, url) {
+    if (identical(flow_name, "workflow_context_dialogue")) {
+      dialogue_contexts[[length(dialogue_contexts) + 1L]] <<- body$stage_context
+      return(list(status = "ok", dialogue = list(answer = "Both outcomes remain in the study plan.")))
+    }
+    if (identical(flow_name, "phenotype_recommendation")) {
+      return(list(recommendations = list(phenotype_recommendations = list())))
+    }
+    stop(sprintf("Unexpected fixture flow: %s", flow_name))
+  }
+
+  output <- utils::capture.output(
+    result <- runStrategusCohortMethodsShell(
+      outputDir = tempfile("multiple-outcome-guidance-"),
+      interactive = TRUE,
+      showBanner = FALSE,
+      checkRuntime = FALSE,
+      aiSupport = "enabled",
+      inputProvider = transcript$readline,
+      acpFlowCaller = fixture
+    )
+  )
+
+  testthat::expect_identical(result$status, "quit")
+  testthat::expect_match(paste(output, collapse = "\n"), "Outcome 1: Falls", fixed = TRUE)
+  testthat::expect_match(paste(output, collapse = "\n"), "Outcome 2: Fractures", fixed = TRUE)
+  testthat::expect_length(dialogue_contexts, 1L)
+  testthat::expect_identical(dialogue_contexts[[1]]$current_step, "target_selection")
+  testthat::expect_identical(dialogue_contexts[[1]]$step_label, "Target selection")
+  testthat::expect_identical(dialogue_contexts[[1]]$entities$outcomes, c("Falls", "Fractures"))
+  testthat::expect_true(transcript$expect_complete())
+})
+
 testthat::test_that("empty incidence recommendations return to the source menu", {
   transcript <- new_shell_transcript(c(
     "", "ACE inhibitor", "Heart failure", "", "ai"
