@@ -33,4 +33,11 @@ stopifnot(
 )
 
 client <- slashOhdsiAcpClient::acp_client(check = TRUE)
-print(slashOhdsiAcpClient::acp_health(client))
+print(client)
+
+slashOhdsiStrategusAssistant::runStrategusIncidenceShell(
+  outputDir = file.path("/tmp/demo-strategus-cohort-incidence"),
+  aiSupport = "enabled",
+  showBanner = FALSE,
+  executionTableDisplay = "console"
+)

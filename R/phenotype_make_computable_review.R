@@ -387,6 +387,21 @@ Atlas cohort draft created from the validated R artifact.
   }
   prompt <- function(text) { x <- trimws(as.character(readline_with_navigation(text) %||% "")); if (is_back(x)) return("/back"); sub("^['\\\"](.*)['\\\"]$", "\\1", x) }
   urls <- review$review_urls %||% list(); csv <- file.path(artifact_dir, "concept-review.csv"); manifest <- file.path(artifact_dir, "concept-review-manifest.json")
+  if (identical(review$status %||% "", "needs_additional_authoring")) {
+    coverage <- review$scope_coverage %||% list()
+    results <- coverage$results %||% list()
+    blocked <- Filter(function(item) identical(item$status %||% "", "requires_additional_authoring"), results)
+    cat("\nGuided Capr cannot create this cohort because these accepted requirements are outside its supported scope:\n")
+    if (length(blocked)) {
+      for (item in blocked) cat(sprintf("- %s\n", item$text %||% item$id %||% "Unspecified requirement"))
+    } else {
+      cat("- ACP did not provide item-level coverage details.\n")
+    }
+    cat("Continue through Atlas authoring or R-based Capr development, or revise the cohort statement and create flow.\n")
+    cat(sprintf("Coverage report: %s\n", file.path(artifact_dir, "concept-review-response.json")))
+    cat(sprintf("Accepted requirement ledger: %s\n", file.path(artifact_dir, "scope-authoring-requirements.json")))
+    return(list(action = "retry"))
+  }
   if (!identical(review$status %||% "", "needs_concept_review")) { cat(sprintf("ACP returned %s; inspect %s before retrying.\n", review$status %||% "an unexpected response", artifact_dir)); return(list(action = "retry")) }
   download_review <- function(when_missing = FALSE) {
     if (!isTRUE(download) && !isTRUE(when_missing)) return(invisible(NULL))

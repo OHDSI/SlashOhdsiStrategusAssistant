@@ -138,7 +138,7 @@
                                                        concept_review_mode = "required",
                                                        concept_sets = list(), review_delivery = "auto",
                                                        candidate_limit = 20, scope_draft = FALSE,
-                                                       reviewed_requirements = list()) {
+                                                       reviewed_requirements = list(), coverage_preflight = FALSE) {
   args <- list(
     client = client,
     narrative_statement = narrative_statement,
@@ -148,7 +148,8 @@
     concept_sets = concept_sets,
     review_delivery = review_delivery,
     candidate_limit = candidate_limit,
-    scope_draft = scope_draft
+    scope_draft = scope_draft,
+    coverage_preflight = coverage_preflight
   )
   if (length(reviewed_requirements)) args$reviewed_requirements <- reviewed_requirements
   do.call(slashOhdsiAcpClient::acp_phenotype_make_computable, args)

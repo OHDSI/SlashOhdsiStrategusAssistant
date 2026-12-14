@@ -672,6 +672,8 @@
   if (!nzchar(narrative)) narrative <- default_narrative
   if (!nzchar(narrative)) return(list(action = "retry"))
   scope_defaults <- list()
+  proposed_constraints <- list()
+  open_questions <- list()
   reviewed_requirements <- list()
   if (isTRUE(offer_scope_draft)) {
     draft_choice <- tolower(prompt("Ask AI to suggest an editable starting scope for this supported cohort pattern? [Y/n]: "))
@@ -682,13 +684,15 @@
       )
       write_json(scope_draft_response, file.path(artifact_dir, "scope-draft-response.json"))
       suggested_scope <- scope_draft_response$scope_draft %||% list()
-      proposed_requirements <- suggested_scope$proposed_requirements %||% list()
+      proposed_constraints <- suggested_scope$proposed_constraints %||% list()
+      open_questions <- suggested_scope$open_questions %||% list()
       requirements_path <- file.path(artifact_dir, "scope-authoring-requirements.json")
       requirement_ledger <- list(
         schema_version = 1L,
         narrative_statement = narrative,
         scope_draft_status = suggested_scope$status %||% "unavailable",
-        proposed_requirements = proposed_requirements,
+        proposed_constraints = proposed_constraints,
+        open_questions = open_questions,
         reviewed_requirements = list(),
         approval = "pending"
       )
@@ -699,13 +703,13 @@
           file.path(artifact_dir, "scope-draft-response.json")))
         return(list(action = "retry"))
       }
-      if (!length(proposed_requirements)) {
-        cat("\nACP did not return a narrative requirement ledger. The guided flow cannot confirm scope without one; retry after revising the narrative.\n")
-        return(list(action = "retry"))
+      if (length(proposed_constraints)) {
+        cat("\nExplicit narrative constraints (unconfirmed):\n")
+        for (requirement in proposed_constraints) cat(sprintf("- [%s] %s\n", requirement$id %||% "constraint", requirement$text %||% ""))
       }
-      cat("\nNarrative requirement ledger (unconfirmed):\n")
-      for (requirement in proposed_requirements) {
-        cat(sprintf("- [%s] %s\n", requirement$id %||% "requirement", requirement$text %||% ""))
+      if (length(open_questions)) {
+        cat("\nOpen scope questions to resolve in the checklist:\n")
+        for (question in open_questions) cat(sprintf("- %s\n", question$text %||% ""))
       }
       if (identical(suggested_scope$status %||% "", "supported")) {
         cat("\nAI scope suggestion (unconfirmed; review and edit every value):\n")
@@ -717,42 +721,25 @@
         visit_term <- trimws(as.character(suggested_scope$visit_term %||% ""))
         if (nzchar(visit_term)) cat(sprintf("- Suggested Visit restriction: %s (you will choose how overlap is used)\n", visit_term))
         if (nzchar(as.character(suggested_scope$rationale %||% ""))) cat(sprintf("- Why this narrow pattern fits: %s\n", suggested_scope$rationale))
-        accept_draft <- tolower(prompt("Use this as editable checklist defaults and accept this exact requirements ledger for deterministic coverage checking? [Y/n]: "))
+        accept_draft <- tolower(prompt("Use this as editable checklist defaults? [Y/n]: "))
         if (is_back_signal(accept_draft)) return(accept_draft)
         if (!accept_draft %in% c("n", "no")) {
           scope_defaults <- suggested_scope
-          reviewed_requirements <- proposed_requirements
         }
       } else {
-        cat("\nAI did not propose a fully supported simple scope. Continue with the checklist; ACP will determine whether the accepted requirements require Atlas authoring or R-based Capr development.\n")
+        cat("\nAI did not propose a fully supported simple scope. Continue with the checklist, then review deterministic coverage against the final scope.\n")
         if (nzchar(as.character(suggested_scope$rationale %||% ""))) cat(sprintf("Reason: %s\n", suggested_scope$rationale))
         available_defaults <- suggested_scope[intersect(names(suggested_scope), c("index_event", "domain", "entry_limit", "prior_observation_days", "vocabulary_restriction", "supporting_condition_term", "visit_term"))]
         if (length(available_defaults)) {
-          accept_draft <- tolower(prompt("Use the available fields as editable checklist defaults and accept this exact requirements ledger for deterministic coverage checking? [Y/n]: "))
+          accept_draft <- tolower(prompt("Use the available fields as editable checklist defaults? [Y/n]: "))
           if (is_back_signal(accept_draft)) return(accept_draft)
           if (!accept_draft %in% c("n", "no")) {
             scope_defaults <- available_defaults
-            reviewed_requirements <- proposed_requirements
           }
         } else {
-          accept_requirements <- tolower(prompt("Accept this exact requirements ledger for deterministic coverage checking? [Y/n]: "))
-          if (is_back_signal(accept_requirements)) return(accept_requirements)
-          if (!accept_requirements %in% c("n", "no")) reviewed_requirements <- proposed_requirements
         }
       }
-      if (length(reviewed_requirements)) {
-        requirement_ledger$reviewed_requirements <- reviewed_requirements
-        requirement_ledger$approval <- "accepted"
-        write_json(requirement_ledger, requirements_path)
-      } else {
-        cat(sprintf("Requirements remain unapproved in %s. Revise the narrative and retry; do not edit the confirmed scope to replace this review.\n", requirements_path))
-        return(list(action = "retry"))
-      }
     }
-  }
-  if (!length(reviewed_requirements)) {
-    cat("\nA reviewed narrative requirement ledger is required before confirming a guided phenotype scope. Enable the ACP scope draft and accept or revise its ledger.\n")
-    return(list(action = "retry"))
   }
   checklist <- .studyAgentSlashAcpPhenotypeMakeComputable(client, narrative_statement = narrative, confirmed_scope = FALSE)
   write_json(checklist, file.path(artifact_dir, "scope-checklist.json"))
@@ -957,6 +944,39 @@
     cat("Scope was not confirmed; returning to cohort-source selection.\n")
     return(list(action = "retry"))
   }
+  if (!length(proposed_constraints)) {
+    cat("No explicit narrative constraints were available for deterministic coverage. Revise the cohort statement or return to cohort-source selection.\n")
+    return(list(action = "retry"))
+  }
+  preflight <- .studyAgentSlashAcpPhenotypeMakeComputable(
+    client, narrative_statement = narrative, confirmed_scope = TRUE, scope = scope,
+    reviewed_requirements = proposed_constraints, coverage_preflight = TRUE
+  )
+  write_json(preflight, file.path(artifact_dir, "scope-coverage-preflight.json"))
+  if (identical(preflight$status %||% "", "needs_additional_authoring")) {
+    write_json(preflight, file.path(artifact_dir, "concept-review-response.json"))
+    return(.studyAgentSlashPmcReviewHandoff(
+      role_label, narrative, scope, preflight, client, artifact_dir, imported_definition_dir,
+      readline_with_navigation, is_back_signal, write_json, reviewed_requirements = proposed_constraints
+    ))
+  }
+  if (!identical(preflight$status %||% "", "scope_coverage_ready")) {
+    cat(sprintf("ACP could not complete scope coverage preflight (%s). Review %s before retrying.\n",
+      preflight$status %||% "unknown", file.path(artifact_dir, "scope-coverage-preflight.json")))
+    return(list(action = "retry"))
+  }
+  cat("\nDeterministic scope coverage is complete for these explicit constraints:\n")
+  for (item in preflight$scope_coverage$results %||% list()) cat(sprintf("- %s: %s\n", item$text %||% item$id %||% "constraint", item$status %||% "unknown"))
+  if (!identical(prompt("Approve this exact final scope coverage contract [type APPROVE]: "), "APPROVE")) {
+    cat("Scope coverage contract was not approved; returning to cohort-source selection.\n")
+    return(list(action = "retry"))
+  }
+  reviewed_requirements <- proposed_constraints
+  requirement_ledger$confirmed_scope <- scope
+  requirement_ledger$reviewed_requirements <- reviewed_requirements
+  requirement_ledger$scope_coverage <- preflight$scope_coverage %||% list()
+  requirement_ledger$approval <- "accepted_after_scope_confirmation"
+  write_json(requirement_ledger, requirements_path)
   conversion_dir <- file.path(output_dir, "phenotype-conversion", tolower(role_label))
   conversion_state_path <- file.path(conversion_dir, "conversion-state.json")
   conversion_state <- if (file.exists(conversion_state_path)) tryCatch(jsonlite::read_json(conversion_state_path, simplifyVector = FALSE), error = function(e) NULL) else NULL
