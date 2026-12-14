@@ -386,7 +386,23 @@ Atlas cohort draft created from the validated R artifact.
     is_back_signal(x) || tolower(trimws(as.character(x %||% ""))) %in% c("back", "/back")
   }
   prompt <- function(text) { x <- trimws(as.character(readline_with_navigation(text) %||% "")); if (is_back(x)) return("/back"); sub("^['\\\"](.*)['\\\"]$", "\\1", x) }
-  urls <- review$review_urls %||% list(); csv <- file.path(artifact_dir, "concept-review.csv"); manifest <- file.path(artifact_dir, "concept-review-manifest.json")
+  urls <- review$review_urls %||% list()
+  review_id <- trimws(as.character(review$review_id %||% ""))
+  csv <- file.path(artifact_dir, "concept-review.csv")
+  manifest <- file.path(artifact_dir, "concept-review-manifest.json")
+  # Preserve the legacy paths when they belong to this review. A fresh ACP
+  # review in the same role directory must never reuse or overwrite files from
+  # an earlier review session.
+  legacy_exists <- file.exists(csv) || file.exists(manifest)
+  legacy_manifest <- if (file.exists(manifest)) tryCatch(jsonlite::read_json(manifest, simplifyVector = FALSE), error = function(e) NULL) else NULL
+  legacy_review_id <- trimws(as.character(legacy_manifest$review_id %||% ""))
+  if (legacy_exists && nzchar(review_id) && !identical(legacy_review_id, review_id)) {
+    review_key <- gsub("[^A-Za-z0-9_-]", "_", review_id)
+    review_dir <- file.path(artifact_dir, "reviews", review_key)
+    dir.create(review_dir, recursive = TRUE, showWarnings = FALSE)
+    csv <- file.path(review_dir, "concept-review.csv")
+    manifest <- file.path(review_dir, "concept-review-manifest.json")
+  }
   if (identical(review$status %||% "", "needs_additional_authoring")) {
     coverage <- review$scope_coverage %||% list()
     results <- coverage$results %||% list()
