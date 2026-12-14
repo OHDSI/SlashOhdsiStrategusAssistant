@@ -693,6 +693,12 @@
         approval = "pending"
       )
       write_json(requirement_ledger, requirements_path)
+      if (identical(scope_draft_response$status %||% "", "unavailable")) {
+        cat(sprintf("\nACP could not prepare a scope draft (%s). Details were saved to %s; retry after correcting the ACP response.\n",
+          scope_draft_response$error %||% "unknown error",
+          file.path(artifact_dir, "scope-draft-response.json")))
+        return(list(action = "retry"))
+      }
       if (!length(proposed_requirements)) {
         cat("\nACP did not return a narrative requirement ledger. The guided flow cannot confirm scope without one; retry after revising the narrative.\n")
         return(list(action = "retry"))
