@@ -873,6 +873,7 @@
   draft_supporting_term <- trimws(as.character(scope_defaults$supporting_condition_term %||% ""))
   draft_visit_term <- trimws(as.character(scope_defaults$visit_term %||% ""))
   if (!use_temporal %in% c("y", "yes") && !nzchar(draft_visit_term)) {
+    cat("Supporting Condition evidence must occur on or before the index day. Post-index outcomes are configured separately from this supporting criterion.\n")
     supporting_prompt <- if (nzchar(draft_supporting_term)) {
       sprintf("Require suggested supporting Condition occurrence [%s] around the index event? [Y/n]: ", draft_supporting_term)
     } else {
@@ -896,7 +897,11 @@
       start_days_raw <- prompt("Supporting-condition window start days relative to index (for example -180; required): ")
       if (is_back_signal(start_days_raw)) return(start_days_raw)
       start_days <- suppressWarnings(as.integer(start_days_raw))
-      if (!is.na(start_days)) break
+      if (!is.na(start_days) && start_days <= 0L) break
+      if (!is.na(start_days) && start_days > 0L) {
+        cat("Supporting-condition start must be on or before index (0). For a post-index outcome, use the study's time-at-risk settings.\n")
+        next
+      }
       cat("Enter an integer supporting-condition start day. The start day is required; for example, -180.\n")
     }
     repeat {

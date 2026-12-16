@@ -352,6 +352,10 @@ runStrategusIncidenceShell <- function(outputDir = "demo-strategus-cohort-incide
     set_dialogue_context("time_at_risk_configuration", context = list(study_intent = study_intent, target_statement = target_statement, outcome_statement = outcome_statement, selected_target_ids = as.list(target_ids %||% list()), selected_outcome_ids = as.list(outcome_ids %||% list()), time_at_risk_settings = settings))
     field_back_message <- "`/back` cannot revise an earlier field in this time-at-risk section. Finish this section, then use `/back` at the next stage boundary."
     if (isTRUE(interactive)) cat("\n== Step 8: Configure time at risk ==\n")
+    if (isTRUE(interactive) && nzchar(trimws(as.character(study_intent %||% "")))) {
+      cat(sprintf("Review the study intent when choosing the time-at-risk window: %s\n", study_intent))
+      cat("Specify any outcome timing relative to target cohort entry here; confirm the start and end boundaries for your study.\n")
+    }
     print_time_at_risk_settings(settings)
     if (!isTRUE(interactive)) return(settings)
     use_current_settings <- prompt_yesno_deferred_back("Use these time-at-risk and strata settings?", TRUE, field_back_message)
@@ -1473,6 +1477,7 @@ Available exploration commands
       intent_core <- intent_response$intent_split %||% intent_response
       target_statement <- intent_core$target_statement %||% ""
       outcome_statement <- intent_core$outcome_statement %||% ""
+      if (isTRUE(interactive)) cat("Define the outcome cohort by the event itself. Timing relative to target entry is configured later in time-at-risk settings; review and edit the suggested statement if needed.\n")
       rationale <- intent_core$rationale %||% ""
       if (interactive) {
         if (nzchar(rationale)) {
