@@ -498,6 +498,12 @@ Atlas cohort draft created from the validated R artifact.
     cat("A completed Atlas review belongs to an earlier R review and will not be reused for this new scope.\n")
   }
   cat(sprintf("\nConcept review ready - %s cohort.\n\n", role_label))
+  concept_guidance <- Filter(function(item) identical(item$disposition %||% "scope_logic", "concept_review"), reviewed_requirements)
+  if (length(concept_guidance)) {
+    cat("Consider these reviewed clinical requirements when selecting concepts:\n")
+    for (item in concept_guidance) cat(sprintf("- %s\n", item$text %||% ""))
+    cat("Concept inclusion and policy require your explicit approval.\n\n")
+  }
   runs <- review$concept_provenance$search_runs %||% list()
   for (run in runs) {
     label <- run$concept_set_name %||% "candidate search"

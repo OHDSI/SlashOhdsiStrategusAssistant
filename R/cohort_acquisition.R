@@ -674,6 +674,7 @@
   scope_defaults <- list()
   proposed_constraints <- list()
   open_questions <- list()
+  constraints_available <- FALSE
   reviewed_requirements <- list()
   if (isTRUE(offer_scope_draft)) {
     draft_choice <- tolower(prompt("Ask AI to suggest an editable starting scope for this supported cohort pattern? [Y/n]: "))
@@ -684,7 +685,9 @@
       )
       write_json(scope_draft_response, file.path(artifact_dir, "scope-draft-response.json"))
       suggested_scope <- scope_draft_response$scope_draft %||% list()
+      constraints_available <- "proposed_constraints" %in% names(suggested_scope) && is.list(suggested_scope$proposed_constraints)
       proposed_constraints <- suggested_scope$proposed_constraints %||% list()
+      disposition_catalog <- scope_draft_response$scope_dispositions$dispositions %||% list()
       open_questions <- suggested_scope$open_questions %||% list()
       requirements_path <- file.path(artifact_dir, "scope-authoring-requirements.json")
       requirement_ledger <- list(
@@ -949,10 +952,39 @@
     cat("Scope was not confirmed; returning to cohort-source selection.\n")
     return(list(action = "retry"))
   }
-  if (!length(proposed_constraints)) {
-    cat("No explicit narrative constraints were available for deterministic coverage. Revise the cohort statement or return to cohort-source selection.\n")
+  if (!constraints_available) {
+    cat("The scope draft did not provide a valid constraints list. Retry the scope draft before continuing.\n")
     return(list(action = "retry"))
   }
+  if (!length(proposed_constraints)) {
+    cat("The draft listed no additional narrative constraints. The confirmed index event will be included in the coverage contract for your review.\n")
+    proposed_constraints <- list(list(id = "confirmed_index_event", text = sprintf("Confirmed index event: %s", scope$index_event), kind = "index_event", parameters = list(term = scope$index_event)))
+  }
+  for (i in seq_along(proposed_constraints)) {
+    item <- proposed_constraints[[i]]
+    proposed <- item$disposition %||% "scope_logic"
+    if (!length(disposition_catalog)) {
+      cat("The ACP disposition catalog is unavailable. Retry after updating the services.\n")
+      return(list(action = "retry"))
+    }
+    cat(sprintf("\nRequirement: %s\n", item$text %||% ""))
+    for (name in names(disposition_catalog)) {
+      cat(sprintf("- %s: %s\n", name, disposition_catalog[[name]]$consequence %||% ""))
+    }
+    if (nzchar(item$disposition_reason %||% "")) cat(sprintf("Proposed rationale: %s\n", item$disposition_reason))
+    choice <- prompt(sprintf("Disposition [%s]: ", proposed))
+    if (is_back_signal(choice)) return(choice)
+    if (!nzchar(choice)) choice <- proposed
+    if (!choice %in% names(disposition_catalog) || identical(choice, "needs_clarification")) {
+      cat("Resolve the disposition before continuing; the draft has been preserved.\n")
+      return(list(action = "retry"))
+    }
+    proposed_constraints[[i]]$disposition <- choice
+  }
+  requirement_ledger$reviewed_dispositions <- proposed_constraints
+  requirement_ledger$disposition_catalog <- scope_draft_response$scope_dispositions
+  requirement_ledger$coverage_profile <- scope_draft_response$scope_coverage_profile
+  write_json(requirement_ledger, requirements_path)
   preflight <- .studyAgentSlashAcpPhenotypeMakeComputable(
     client, narrative_statement = narrative, confirmed_scope = TRUE, scope = scope,
     reviewed_requirements = proposed_constraints, coverage_preflight = TRUE

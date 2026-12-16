@@ -349,6 +349,31 @@ testthat::test_that("resumed CSV review downloads missing review artifacts", {
   testthat::expect_true(transcript$expect_complete())
 })
 
+testthat::test_that("concept-review guidance remains visible in a resumed review", {
+  artifact_dir <- tempfile("resumed-disposition-")
+  dir.create(artifact_dir, recursive = TRUE)
+  on.exit(unlink(artifact_dir, recursive = TRUE), add = TRUE)
+  local_mocked_bindings(
+    .studyAgentSlashAtlasAdvanceMultiReview = function(...) list(status = "not_configured"),
+    .package = "slashOhdsiStrategusAssistant"
+  )
+  transcript <- new_shell_transcript(c("source"))
+  requirements <- list(list(id = "site", text = "Review upper and lower GI bleeding concepts.",
+    kind = "other", disposition = "concept_review"))
+  output <- capture.output(result <- .studyAgentSlashPmcReviewHandoff(
+    role_label = "outcome", narrative = "GI bleed", scope = list(index_event = "GI bleed"),
+    review = list(status = "needs_concept_review", review_id = "r1", candidate_count = 1L),
+    client = NULL, artifact_dir = artifact_dir, imported_definition_dir = tempfile("imports-"),
+    readline_with_navigation = transcript$readline, is_back_signal = function(x) identical(x, "/back"),
+    write_json = function(value, path) jsonlite::write_json(value, path, auto_unbox = TRUE),
+    download = FALSE, reviewed_requirements = requirements
+  ))
+  expect_identical(result$action, "retry")
+  expect_true(any(grepl("Review upper and lower GI bleeding concepts", output, fixed = TRUE)))
+  saved <- jsonlite::read_json(file.path(artifact_dir, "review-state.json"), simplifyVector = FALSE)
+  expect_identical(saved$reviewed_requirements[[1]]$disposition, "concept_review")
+})
+
 testthat::test_that("concept review revise reruns retrieval with only the updated search term", {
   transcript <- new_shell_transcript(c("revise", "baclofen", "json", "/back"))
   artifact_dir <- tempfile("revised-concept-review-")

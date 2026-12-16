@@ -165,6 +165,48 @@ test_that("phenotype make-computable runtime forwards the reviewed requirements 
   expect_identical(captured[[1L]]$reviewed_requirements[[1L]]$id, "route")
 })
 
+test_that("reviewed concept disposition reaches concept review after scope preflight", {
+  root <- tempfile("scope-disposition-")
+  dir.create(root)
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+  requests <- list()
+  local_mocked_bindings(
+    .studyAgentSlashAcpPhenotypeMakeComputable = function(...) {
+      args <- list(...)
+      requests[[length(requests) + 1L]] <<- args
+      if (isTRUE(args$scope_draft)) return(list(scope_draft = list(
+        status = "supported", index_event = "GI bleed", domain = "Condition",
+        entry_limit = "All", prior_observation_days = 0L, exit_strategy = "observation",
+        proposed_constraints = list(list(id = "site", text = "Upper or lower GI bleed", kind = "other", disposition = "concept_review"))
+      ), scope_dispositions = list(dispositions = list(
+        scope_logic = list(consequence = "Check scope"),
+        concept_review = list(consequence = "Review concepts"),
+        needs_clarification = list(consequence = "Clarify first")
+      )), scope_coverage_profile = list(profile = list(id = "guided_capr", version = 1L))))
+      if (isTRUE(args$coverage_preflight)) return(list(status = "scope_coverage_ready", scope_coverage = list(results = list(list(text = "Upper or lower GI bleed", status = "concept_review")))))
+      if (isTRUE(args$confirmed_scope)) return(list(status = "needs_concept_review", review_id = "test", candidate_count = 0L))
+      list(status = "needs_clarification")
+    },
+    .studyAgentSlashPmcReviewHandoff = function(..., reviewed_requirements) list(action = "retry", reviewed = reviewed_requirements),
+    .package = "slashOhdsiStrategusAssistant"
+  )
+  result <- .studyAgentSlashCreateComputableRoleSelectionFresh(
+    "outcome", "GI bleed", slashOhdsiAcpClient::acp_client(check = FALSE), root,
+    file.path(root, "imports"), offer_scope_draft = TRUE,
+    readline_with_navigation = function(prompt) {
+      if (grepl("Confirm scope", prompt, fixed = TRUE)) return("CONFIRM")
+      if (grepl("Approve this exact", prompt, fixed = TRUE)) return("APPROVE")
+      ""
+    },
+    write_json = function(value, path) jsonlite::write_json(value, path, auto_unbox = TRUE)
+  )
+  expect_identical(result$reviewed[[1]]$disposition, "concept_review")
+  expect_true(any(vapply(requests, function(x) isTRUE(x$coverage_preflight), logical(1))))
+  ledger <- jsonlite::read_json(file.path(root, "phenotype-make-computable", "outcome", "scope-authoring-requirements.json"), simplifyVector = FALSE)
+  expect_identical(ledger$approval, "accepted_after_scope_confirmation")
+  expect_identical(ledger$reviewed_requirements[[1]]$disposition, "concept_review")
+})
+
 
 test_that("unsupported ACP scope draft presents open scope work before the checklist", {
   artifact_root <- tempfile("scope-draft-none-")
