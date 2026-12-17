@@ -300,7 +300,7 @@ testthat::test_that("invalid concept-set JSON re-prompts and accepts back", {
 })
 
 testthat::test_that("resumed CSV review downloads missing review artifacts", {
-  transcript <- new_shell_transcript(c("csv", "", ""))
+  transcript <- new_shell_transcript(c("csv", "csv-help", "", ""))
   artifact_dir <- tempfile("resumed-csv-review-")
   dir.create(artifact_dir, recursive = TRUE)
   review <- list(

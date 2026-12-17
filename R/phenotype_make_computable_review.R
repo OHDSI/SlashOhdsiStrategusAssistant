@@ -628,7 +628,22 @@ Atlas cohort draft created from the validated R artifact.
       cat(sprintf("Review files are unavailable locally. Expected CSV: %s; manifest: %s. Retry after ACP review artifacts are available.\n", csv, manifest))
       return(list(action = "retry"))
     }
-    chosen <- prompt(sprintf("Reviewed CSV path [%s; /back returns to cohort-source selection]: ", csv)); if (is_back(chosen)) return(list(action = "retry")); if (!nzchar(chosen)) chosen <- csv
+    cat(sprintf("\nOpen and review the candidate CSV: %s\n", csv))
+    cat("Mark `x` in `review_include_concept` for each concept to keep, then save the CSV. Review any existing marks before continuing; no concept is approved automatically.\n")
+    repeat {
+      chosen <- prompt(sprintf("Path to your saved reviewed CSV [%s; csv-help for instructions; /back returns to cohort-source selection]: ", csv))
+      if (is_back(chosen)) return(list(action = "retry"))
+      if (tolower(chosen) %in% c("csv-help", "/csv-help")) {
+        cat("\nCSV review instructions:\n")
+        cat("- Review each candidate's concept name, domain, and evidence. Mark x in review_include_concept for each concept to include; leave unselected rows unmarked.\n")
+        cat("- Optional: mark x in review_include_descendants or review_include_mapped only for an included concept when that policy is intended.\n")
+        cat("- To exclude a concept, mark x in review_exclude_concepts; the corresponding exclusion descendant and mapped columns are optional. Do not mark a row both included and excluded.\n")
+        cat("- Save the CSV without changing its candidate identity columns. Return to R and press Enter for the displayed path, or enter the path to your saved copy. You will review and explicitly approve the resulting policy.\n\n")
+        next
+      }
+      if (!nzchar(chosen)) chosen <- csv
+      break
+    }
     converted <- .studyAgentSlashPmcReviewCsv(chosen, manifest, review$review_id %||% ""); sets <- converted$concept_sets; preview <- converted$approval_preview
   } else if (identical(action, "json")) {
     repeat {

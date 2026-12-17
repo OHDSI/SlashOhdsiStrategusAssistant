@@ -701,9 +701,12 @@
       )
       write_json(requirement_ledger, requirements_path)
       if (identical(scope_draft_response$status %||% "", "unavailable")) {
-        cat(sprintf("\nACP could not prepare a scope draft (%s). Details were saved to %s; retry after correcting the ACP response.\n",
-          scope_draft_response$error %||% "unknown error",
-          file.path(artifact_dir, "scope-draft-response.json")))
+        if (identical(scope_draft_response$diagnostics$llm_status %||% "", "json_parse_failed")) {
+          cat("\nStudy Agent received an incomplete or unreadable scope-draft response, including after a retry. The cohort logic has not yet been assessed.\n")
+        } else {
+          cat("\nStudy Agent could not prepare a scope draft for this cohort. The response could not be used, so the requested logic has not been assessed.\n")
+        }
+        cat("You can try `create` again, revise the cohort statement, search for an existing phenotype, or import a definition. For incidence studies, describe the outcome event separately and set its timing relative to the target at the time-at-risk step.\n")
         return(list(action = "retry"))
       }
       if (length(proposed_constraints)) {
