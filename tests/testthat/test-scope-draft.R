@@ -183,7 +183,7 @@ test_that("reviewed concept disposition reaches concept review after scope prefl
         concept_review = list(consequence = "Review concepts"),
         needs_clarification = list(consequence = "Clarify first")
       )), scope_coverage_profile = list(profile = list(id = "guided_capr", version = 1L))))
-      if (isTRUE(args$coverage_preflight)) return(list(status = "scope_coverage_ready", scope_coverage = list(results = list(list(text = "Upper or lower GI bleed", status = "concept_review")))))
+      if (isTRUE(args$coverage_preflight)) return(list(status = "scope_coverage_ready", scope_coverage = list(results = list(list(id = "site", text = "Upper or lower GI bleed", status = "concept_review")))))
       if (isTRUE(args$confirmed_scope)) return(list(status = "needs_concept_review", review_id = "test", candidate_count = 0L))
       list(status = "needs_clarification")
     },
@@ -195,7 +195,7 @@ test_that("reviewed concept disposition reaches concept review after scope prefl
     file.path(root, "imports"), offer_scope_draft = TRUE,
     readline_with_navigation = function(prompt) {
       if (grepl("Confirm scope", prompt, fixed = TRUE)) return("CONFIRM")
-      if (grepl("Approve this exact", prompt, fixed = TRUE)) return("APPROVE")
+      if (grepl("Approve this scope and review plan", prompt, fixed = TRUE)) return("APPROVE")
       ""
     },
     write_json = function(value, path) jsonlite::write_json(value, path, auto_unbox = TRUE)

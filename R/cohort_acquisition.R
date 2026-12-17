@@ -799,6 +799,7 @@
     cat(sprintf("Enter one of: %s.\n", paste(valid_domains, collapse = ", ")))
   }
   draft_entry_limit <- trimws(as.character(scope_defaults$entry_limit %||% ""))
+  cat("First selects the earliest qualifying event in available data. It does not by itself establish new use or an exposure-free lookback.\n")
   repeat {
     entry_prompt <- if (nzchar(draft_entry_limit)) sprintf("Entry-event limit [%s]: ", draft_entry_limit) else "Entry-event limit [First or All]: "
     entry_limit_raw <- prompt(entry_prompt)
@@ -960,54 +961,68 @@
     cat("The draft listed no additional narrative constraints. The confirmed index event will be included in the coverage contract for your review.\n")
     proposed_constraints <- list(list(id = "confirmed_index_event", text = sprintf("Confirmed index event: %s", scope$index_event), kind = "index_event", parameters = list(term = scope$index_event)))
   }
-  for (i in seq_along(proposed_constraints)) {
-    item <- proposed_constraints[[i]]
-    proposed <- item$disposition %||% "scope_logic"
-    if (!length(disposition_catalog)) {
-      cat("The ACP disposition catalog is unavailable. Retry after updating the services.\n")
-      return(list(action = "retry"))
+  if (!length(disposition_catalog)) {
+    cat("The ACP disposition catalog is unavailable. Retry after updating the services.\n")
+    return(list(action = "retry"))
+  }
+  repeat {
+    unresolved <- which(vapply(proposed_constraints, function(item) {
+      disposition <- item$disposition %||% "scope_logic"
+      !disposition %in% names(disposition_catalog) || identical(disposition, "needs_clarification")
+    }, logical(1)))
+    preflight <- NULL
+    if (!length(unresolved)) {
+      preflight <- .studyAgentSlashAcpPhenotypeMakeComputable(
+        client, narrative_statement = narrative, confirmed_scope = TRUE, scope = scope,
+        reviewed_requirements = proposed_constraints, coverage_preflight = TRUE
+      )
+      write_json(preflight, file.path(artifact_dir, "scope-coverage-preflight.json"))
+      if (!((preflight$status %||% "") %in% c("scope_coverage_ready", "needs_additional_authoring"))) {
+        cat(sprintf("ACP could not complete scope coverage preflight (%s). Review %s before retrying.\n",
+          preflight$status %||% "unknown", file.path(artifact_dir, "scope-coverage-preflight.json")))
+        return(list(action = "retry"))
+      }
+      coverage_results <- preflight$scope_coverage$results %||% list()
+      expected_ids <- vapply(proposed_constraints, function(item) as.character(item$id %||% ""), character(1))
+      result_ids <- vapply(coverage_results, function(item) as.character(item$id %||% ""), character(1))
+      if (length(coverage_results) != length(proposed_constraints) || anyDuplicated(expected_ids) || !identical(result_ids, expected_ids)) {
+        cat("ACP returned an incomplete or mismatched coverage report. Review the saved preflight response before retrying.\n")
+        return(list(action = "retry"))
+      }
     }
-    cat(sprintf("\nRequirement: %s\n", item$text %||% ""))
-    for (name in names(disposition_catalog)) {
-      cat(sprintf("- %s: %s\n", name, disposition_catalog[[name]]$consequence %||% ""))
+    cat("\nScope coverage review:\n")
+    for (i in seq_along(proposed_constraints)) {
+      item <- proposed_constraints[[i]]
+      result <- if (!is.null(preflight)) preflight$scope_coverage$results[[i]] %||% list() else list()
+      label <- switch(result$status %||% "", covered = "Implemented in scope", concept_review = "For concept-set review", requires_additional_authoring = "Requires additional authoring", "Needs your decision")
+      cat(sprintf("%s. %s: %s\n", i, label, item$text %||% ""))
     }
-    if (nzchar(item$disposition_reason %||% "")) cat(sprintf("Proposed rationale: %s\n", item$disposition_reason))
-    choice <- prompt(sprintf("Disposition [%s]: ", proposed))
-    if (is_back_signal(choice)) return(choice)
-    if (!nzchar(choice)) choice <- proposed
-    if (!choice %in% names(disposition_catalog) || identical(choice, "needs_clarification")) {
-      cat("Resolve the disposition before continuing; the draft has been preserved.\n")
-      return(list(action = "retry"))
+    if (length(unresolved)) cat("Resolve the items needing a decision before proceeding.\n")
+    if (!is.null(preflight) && identical(preflight$status, "needs_additional_authoring")) cat("Requirements needing additional authoring cannot be emitted by the guided path.\n")
+    action <- tolower(prompt("Approve this scope and review plan [type APPROVE], edit a disposition [edit], or return [Enter]: "))
+    if (is_back_signal(action)) return(action)
+    if (identical(action, "edit")) {
+      selected <- suppressWarnings(as.integer(prompt("Requirement number to edit: ")))
+      if (is.na(selected) || selected < 1L || selected > length(proposed_constraints)) { cat("Enter a valid requirement number.\n"); next }
+      cat(sprintf("Requirement: %s\n", proposed_constraints[[selected]]$text %||% ""))
+      for (name in names(disposition_catalog)) cat(sprintf("- %s: %s\n", name, disposition_catalog[[name]]$consequence %||% ""))
+      choice <- prompt("Disposition: ")
+      if (is_back_signal(choice)) return(choice)
+      if (!choice %in% names(disposition_catalog)) { cat("Choose a listed disposition.\n"); next }
+      proposed_constraints[[selected]]$disposition <- choice
+      next
     }
-    proposed_constraints[[i]]$disposition <- choice
+    if (!identical(action, "approve")) return(list(action = "retry"))
+    if (length(unresolved) || is.null(preflight) || !identical(preflight$status, "scope_coverage_ready")) {
+      cat("Resolve the outstanding items before approving this plan.\n")
+      next
+    }
+    break
   }
   requirement_ledger$reviewed_dispositions <- proposed_constraints
   requirement_ledger$disposition_catalog <- scope_draft_response$scope_dispositions
   requirement_ledger$coverage_profile <- scope_draft_response$scope_coverage_profile
   write_json(requirement_ledger, requirements_path)
-  preflight <- .studyAgentSlashAcpPhenotypeMakeComputable(
-    client, narrative_statement = narrative, confirmed_scope = TRUE, scope = scope,
-    reviewed_requirements = proposed_constraints, coverage_preflight = TRUE
-  )
-  write_json(preflight, file.path(artifact_dir, "scope-coverage-preflight.json"))
-  if (identical(preflight$status %||% "", "needs_additional_authoring")) {
-    write_json(preflight, file.path(artifact_dir, "concept-review-response.json"))
-    return(.studyAgentSlashPmcReviewHandoff(
-      role_label, narrative, scope, preflight, client, artifact_dir, imported_definition_dir,
-      readline_with_navigation, is_back_signal, write_json, reviewed_requirements = proposed_constraints
-    ))
-  }
-  if (!identical(preflight$status %||% "", "scope_coverage_ready")) {
-    cat(sprintf("ACP could not complete scope coverage preflight (%s). Review %s before retrying.\n",
-      preflight$status %||% "unknown", file.path(artifact_dir, "scope-coverage-preflight.json")))
-    return(list(action = "retry"))
-  }
-  cat("\nDeterministic scope coverage is complete for these explicit constraints:\n")
-  for (item in preflight$scope_coverage$results %||% list()) cat(sprintf("- %s: %s\n", item$text %||% item$id %||% "constraint", item$status %||% "unknown"))
-  if (!identical(prompt("Approve this exact final scope coverage contract [type APPROVE]: "), "APPROVE")) {
-    cat("Scope coverage contract was not approved; returning to cohort-source selection.\n")
-    return(list(action = "retry"))
-  }
   reviewed_requirements <- proposed_constraints
   requirement_ledger$confirmed_scope <- scope
   requirement_ledger$reviewed_requirements <- reviewed_requirements
