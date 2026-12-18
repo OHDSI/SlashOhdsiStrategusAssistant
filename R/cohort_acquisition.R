@@ -1033,7 +1033,8 @@
       role_statement = substr(narrative, 1L, 1000L),
       confirmed_scope = scope,
       requirements = proposed_constraints,
-      guidance_boundary = "Explain the scope review and its unresolved requirements without choosing clinical criteria for the user."
+      concept_review_options = "The next review may offer CSV review and Atlas/ACP concept-set JSON; Atlas review is available when configured. Options depend on candidate availability.",
+      guidance_boundary = "Explain the scope review and its unresolved requirements without choosing clinical criteria for the user. Do not imply that Atlas is the only concept-review option."
     ))
     cat("Use /ohdsi followed by a question for guidance.\n")
     action <- tolower(prompt("Type APPROVE to continue, enter a requirement number to edit it, or press Enter to return: "))

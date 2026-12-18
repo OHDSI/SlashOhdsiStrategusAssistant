@@ -176,12 +176,18 @@ test_that("reviewed concept disposition reaches concept review after scope prefl
   methods_context <- NULL
   checklist_context <- NULL
   asked_checklist <- FALSE
+  coverage_context <- NULL
+  asked_coverage <- FALSE
   dialogue <- new_workflow_dialogue_session(
     study_intent_getter = function() "GI bleed after baclofen",
     build_stage_context = function(studyIntent, dialogue_state) build_incidence_workflow_stage_context(studyIntent, dialogue_state),
     call_dialogue = function(stage_context, message) {
       if (identical(message, "Does prior observation mean washout?")) {
         checklist_context <<- stage_context
+        return(list(status = "ok"))
+      }
+      if (identical(message, "What happens after this review?")) {
+        coverage_context <<- stage_context
         return(list(status = "ok"))
       }
       captured_context <<- stage_context
@@ -197,6 +203,10 @@ test_that("reviewed concept disposition reaches concept review after scope prefl
       }
       if (grepl("Confirm scope", prompt, fixed = TRUE)) return("CONFIRM")
       if (grepl("Type APPROVE to continue", prompt, fixed = TRUE)) {
+        if (!asked_coverage) {
+          asked_coverage <<- TRUE
+          return("/ohdsi What happens after this review?")
+        }
         review_prompt_count <<- review_prompt_count + 1L
         return(if (review_prompt_count == 1L) "1" else "APPROVE")
       }
@@ -239,6 +249,8 @@ test_that("reviewed concept disposition reaches concept review after scope prefl
   expect_identical(choice_prompt_count, 2L)
   expect_identical(checklist_context$legacy_context$review_step, "phenotype_scope_checklist")
   expect_identical(checklist_context$legacy_context$entered_scope_values$domain, "Condition")
+  expect_match(coverage_context$legacy_context$concept_review_options, "CSV review", fixed = TRUE)
+  expect_match(coverage_context$legacy_context$concept_review_options, "Atlas/ACP", fixed = TRUE)
   expect_identical(captured_context$current_step, "outcome_selection")
   expect_identical(captured_context$entities$active_role, "outcome")
   expect_identical(captured_context$legacy_context$selected_requirement$text, "Upper or lower GI bleed")
