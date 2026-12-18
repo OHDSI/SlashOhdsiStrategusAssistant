@@ -360,16 +360,37 @@ runStrategusIncidenceShell <- function(outputDir = "demo-strategus-cohort-incide
     if (!isTRUE(interactive)) return(settings)
     use_current_settings <- prompt_yesno_deferred_back("Use these time-at-risk and strata settings?", TRUE, field_back_message)
     if (isTRUE(use_current_settings)) return(settings)
-    read_field <- function(prompt) readline_with_deferred_back(prompt, field_back_message)
+    defs <- list()
+    refresh_tar_context <- function(active_prompt) {
+      set_dialogue_context("time_at_risk_configuration", context = list(
+        study_intent = study_intent, target_statement = target_statement, outcome_statement = outcome_statement,
+        selected_target_ids = as.list(target_ids %||% list()), selected_outcome_ids = as.list(outcome_ids %||% list()),
+        time_at_risk_settings = settings, entered_time_at_risk_definitions = defs,
+        active_prompt = active_prompt,
+        guidance_boundary = "Explain the current settings and boundaries without choosing study parameters for the user."
+      ))
+    }
+    read_field <- function(prompt) { refresh_tar_context(prompt); readline_with_deferred_back(prompt, field_back_message) }
     integer_field <- function(prompt, current, min_value = NULL) repeat { value <- trimws(as.character(read_field(sprintf("%s [%s]: ", prompt, current)) %||% "")); parsed <- if (!nzchar(value)) as.integer(current) else suppressWarnings(as.integer(value)); if (!is.na(parsed) && (is.null(min_value) || parsed >= min_value)) return(as.integer(parsed)); cat("Please enter a valid integer.\n") }
     choice_field <- function(prompt, current, choices) repeat { value <- tolower(trimws(as.character(read_field(sprintf("%s [%s]: ", prompt, current)) %||% ""))); if (!nzchar(value)) return(current); if (value %in% choices) return(value); cat(sprintf("Please enter one of: %s\n", paste(choices, collapse = ", "))) }
     text_field <- function(prompt, current) { value <- trimws(as.character(read_field(sprintf("%s [%s]: ", prompt, current)) %||% "")); if (!nzchar(value)) current else value }
     tar_count <- integer_field("Number of time-at-risk definitions", length(settings$time_at_risk_defs), 1L)
     defs <- vector("list", tar_count)
-    for (i in seq_len(tar_count)) { current <- settings$time_at_risk_defs[[min(i, length(settings$time_at_risk_defs))]] %||% list(id = i, name = sprintf("TAR %s", i), startWith = "start", startOffset = 0L, endWith = "end", endOffset = 0L); cat(sprintf("\nTAR %s\n", i)); defs[[i]] <- list(id = integer_field("  TAR id", current$id, 1L), name = text_field("  TAR label", current$name), startWith = choice_field("  startWith (start/end)", current$startWith, c("start", "end")), startOffset = integer_field("  startOffset (days)", current$startOffset), endWith = choice_field("  endWith (start/end)", current$endWith, c("start", "end")), endOffset = integer_field("  endOffset (days)", current$endOffset)) }
+    for (i in seq_len(tar_count)) {
+      current <- settings$time_at_risk_defs[[min(i, length(settings$time_at_risk_defs))]] %||% list(id = i, name = sprintf("TAR %s", i), startWith = "start", startOffset = 0L, endWith = "end", endOffset = 0L)
+      cat(sprintf("\nTAR %s\n", i))
+      defs[[i]] <- list()
+      defs[[i]]$id <- integer_field("  TAR id", current$id, 1L)
+      defs[[i]]$name <- text_field("  TAR label", current$name)
+      defs[[i]]$startWith <- choice_field("  startWith (start/end)", current$startWith, c("start", "end"))
+      defs[[i]]$startOffset <- integer_field("  startOffset (days)", current$startOffset)
+      defs[[i]]$endWith <- choice_field("  endWith (start/end)", current$endWith, c("start", "end"))
+      defs[[i]]$endOffset <- integer_field("  endOffset (days)", current$endOffset)
+    }
     default_ids <- paste(vapply(defs, function(x) as.integer(x$id), integer(1)), collapse = ",")
     ids_text <- trimws(as.character(read_field(sprintf("Analysis TAR ids (comma-separated) [%s]: ", default_ids)) %||% "")); analysis_ids <- if (!nzchar(ids_text)) as.integer(strsplit(default_ids, ",", fixed = TRUE)[[1]]) else as.integer(trimws(strsplit(ids_text, ",", fixed = TRUE)[[1]]))
     strata <- settings$strata_settings
+    refresh_tar_context("Stratify incidence by calendar year?")
     by_year <- prompt_yesno_deferred_back("Stratify incidence by calendar year?", isTRUE(strata$byYear), field_back_message)
     by_gender <- prompt_yesno_deferred_back("Stratify incidence by gender?", isTRUE(strata$byGender), field_back_message)
     by_age <- prompt_yesno_deferred_back("Stratify incidence by age?", isTRUE(strata$byAge), field_back_message)
@@ -514,7 +535,7 @@ runStrategusIncidenceShell <- function(outputDir = "demo-strategus-cohort-incide
     if (is.null(dialogue_acp_client$client) && !ensure_workflow_dialogue_client(acpUrl)) stop("ACP bridge unavailable.")
     preparation <- .studyAgentSlashPreparePhenotypeConversion(client = dialogue_acp_client$client, phenotype_id = phenotype_id, role_label = role_label, output_dir = output_dir, workflow_type = "incidence", display = FALSE)
     cat(sprintf("A local OMOP cohort definition has not been created. Source evidence is saved at %s. Next, confirm or revise the working OMOP cohort statement and answer the scope questions.\n", preparation$artifact_dir %||% "phenotype-conversion"))
-    .studyAgentSlashCreateComputableRoleSelection(role_label, if (identical(role_label, "target")) target_statement else outcome_statement, dialogue_acp_client$client, output_dir, imported_definition_dir, interactive, readline_with_navigation, is_back_signal, write_json)
+    .studyAgentSlashCreateComputableRoleSelection(role_label, if (identical(role_label, "target")) target_statement else outcome_statement, dialogue_acp_client$client, output_dir, imported_definition_dir, interactive, readline_with_navigation, is_back_signal, write_json, set_dialogue_context = set_dialogue_context)
   }
 
   seed_db_details_template <- function(path) {
@@ -1548,7 +1569,7 @@ Available exploration commands
       prompt_file_imports = prompt_file_cohort_imports,
       prompt_directory_imports = prompt_directory_cohort_imports,
       prompt_phenotype_library_imports = prompt_phenotype_library_imports,
-      prompt_create_computable = function(role_label, allow_multiple = FALSE, resume_saved_review = FALSE) { if (is.null(dialogue_acp_client$client) && !ensure_workflow_dialogue_client(acpUrl)) stop("ACP bridge unavailable."); .studyAgentSlashCreateComputableRoleSelection(role_label, if (identical(role_label, "target")) target_statement else outcome_statement, dialogue_acp_client$client, output_dir, imported_definition_dir, interactive, readline_with_navigation, is_back_signal, write_json, resume_saved_review = resume_saved_review, offer_scope_draft = isTRUE(ai_enabled)) },
+      prompt_create_computable = function(role_label, allow_multiple = FALSE, resume_saved_review = FALSE) { if (is.null(dialogue_acp_client$client) && !ensure_workflow_dialogue_client(acpUrl)) stop("ACP bridge unavailable."); .studyAgentSlashCreateComputableRoleSelection(role_label, if (identical(role_label, "target")) target_statement else outcome_statement, dialogue_acp_client$client, output_dir, imported_definition_dir, interactive, readline_with_navigation, is_back_signal, write_json, resume_saved_review = resume_saved_review, offer_scope_draft = isTRUE(ai_enabled), set_dialogue_context = set_dialogue_context) },
       selection_record_from_import = selection_record_from_import
     )
     if (is_back_signal(imported_target_selection)) next
@@ -1871,7 +1892,7 @@ Available exploration commands
       prompt_file_imports = prompt_file_cohort_imports,
       prompt_directory_imports = prompt_directory_cohort_imports,
       prompt_phenotype_library_imports = prompt_phenotype_library_imports,
-      prompt_create_computable = function(role_label, allow_multiple = FALSE, resume_saved_review = FALSE) { if (is.null(dialogue_acp_client$client) && !ensure_workflow_dialogue_client(acpUrl)) stop("ACP bridge unavailable."); .studyAgentSlashCreateComputableRoleSelection(role_label, if (identical(role_label, "target")) target_statement else outcome_statement, dialogue_acp_client$client, output_dir, imported_definition_dir, interactive, readline_with_navigation, is_back_signal, write_json, resume_saved_review = resume_saved_review, offer_scope_draft = isTRUE(ai_enabled)) },
+      prompt_create_computable = function(role_label, allow_multiple = FALSE, resume_saved_review = FALSE) { if (is.null(dialogue_acp_client$client) && !ensure_workflow_dialogue_client(acpUrl)) stop("ACP bridge unavailable."); .studyAgentSlashCreateComputableRoleSelection(role_label, if (identical(role_label, "target")) target_statement else outcome_statement, dialogue_acp_client$client, output_dir, imported_definition_dir, interactive, readline_with_navigation, is_back_signal, write_json, resume_saved_review = resume_saved_review, offer_scope_draft = isTRUE(ai_enabled), set_dialogue_context = set_dialogue_context) },
       selection_record_from_import = selection_record_from_import
     )
     if (is_back_signal(imported_outcome_selection)) next

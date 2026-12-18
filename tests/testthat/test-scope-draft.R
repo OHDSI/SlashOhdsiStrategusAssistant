@@ -170,6 +170,43 @@ test_that("reviewed concept disposition reaches concept review after scope prefl
   dir.create(root)
   on.exit(unlink(root, recursive = TRUE), add = TRUE)
   requests <- list()
+  review_prompt_count <- 0L
+  choice_prompt_count <- 0L
+  captured_context <- NULL
+  methods_context <- NULL
+  checklist_context <- NULL
+  asked_checklist <- FALSE
+  dialogue <- new_workflow_dialogue_session(
+    study_intent_getter = function() "GI bleed after baclofen",
+    build_stage_context = function(studyIntent, dialogue_state) build_incidence_workflow_stage_context(studyIntent, dialogue_state),
+    call_dialogue = function(stage_context, message) {
+      if (identical(message, "Does prior observation mean washout?")) {
+        checklist_context <<- stage_context
+        return(list(status = "ok"))
+      }
+      captured_context <<- stage_context
+      methods_context <<- build_cohort_methods_workflow_stage_context("GI bleed after baclofen", dialogue$state)
+      expect_identical(message, "How should I handle this requirement?")
+      list(status = "ok")
+    },
+    render_response = function(response) invisible(NULL),
+    input_provider = function(prompt) {
+      if (grepl("Required prior continuous observation days", prompt, fixed = TRUE) && !asked_checklist) {
+        asked_checklist <<- TRUE
+        return("/ohdsi Does prior observation mean washout?")
+      }
+      if (grepl("Confirm scope", prompt, fixed = TRUE)) return("CONFIRM")
+      if (grepl("Type APPROVE to continue", prompt, fixed = TRUE)) {
+        review_prompt_count <<- review_prompt_count + 1L
+        return(if (review_prompt_count == 1L) "1" else "APPROVE")
+      }
+      if (grepl("Choice [1, 2, or 3]", prompt, fixed = TRUE)) {
+        choice_prompt_count <<- choice_prompt_count + 1L
+        return(if (choice_prompt_count == 1L) "/ohdsi How should I handle this requirement?" else "2")
+      }
+      ""
+    }
+  )
   local_mocked_bindings(
     .studyAgentSlashAcpPhenotypeMakeComputable = function(...) {
       args <- list(...)
@@ -193,18 +230,57 @@ test_that("reviewed concept disposition reaches concept review after scope prefl
   result <- .studyAgentSlashCreateComputableRoleSelectionFresh(
     "outcome", "GI bleed", slashOhdsiAcpClient::acp_client(check = FALSE), root,
     file.path(root, "imports"), offer_scope_draft = TRUE,
-    readline_with_navigation = function(prompt) {
-      if (grepl("Confirm scope", prompt, fixed = TRUE)) return("CONFIRM")
-      if (grepl("Approve this scope and review plan", prompt, fixed = TRUE)) return("APPROVE")
-      ""
-    },
+    readline_with_navigation = function(prompt) dialogue$readline(prompt, allow_back = TRUE),
+    set_dialogue_context = dialogue$set_context,
     write_json = function(value, path) jsonlite::write_json(value, path, auto_unbox = TRUE)
   )
   expect_identical(result$reviewed[[1]]$disposition, "concept_review")
+  expect_identical(review_prompt_count, 2L)
+  expect_identical(choice_prompt_count, 2L)
+  expect_identical(checklist_context$legacy_context$review_step, "phenotype_scope_checklist")
+  expect_identical(checklist_context$legacy_context$entered_scope_values$domain, "Condition")
+  expect_identical(captured_context$current_step, "outcome_selection")
+  expect_identical(captured_context$entities$active_role, "outcome")
+  expect_identical(captured_context$legacy_context$selected_requirement$text, "Upper or lower GI bleed")
+  expect_identical(captured_context$legacy_context$review_step, "phenotype_disposition_review")
+  expect_true(length(captured_context$legacy_context$confirmed_scope) > 0L)
+  expect_identical(methods_context$legacy_context$selected_requirement$text, "Upper or lower GI bleed")
   expect_true(any(vapply(requests, function(x) isTRUE(x$coverage_preflight), logical(1))))
   ledger <- jsonlite::read_json(file.path(root, "phenotype-make-computable", "outcome", "scope-authoring-requirements.json"), simplifyVector = FALSE)
   expect_identical(ledger$approval, "accepted_after_scope_confirmation")
   expect_identical(ledger$reviewed_requirements[[1]]$disposition, "concept_review")
+})
+
+test_that("one unresolved requirement does not label the whole scope unresolved", {
+  root <- tempfile("scope-unresolved-")
+  dir.create(root)
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+  local_mocked_bindings(
+    .studyAgentSlashAcpPhenotypeMakeComputable = function(...) {
+      args <- list(...)
+      if (isTRUE(args$scope_draft)) return(list(scope_draft = list(
+        status = "supported", index_event = "baclofen", domain = "Drug", entry_limit = "First",
+        prior_observation_days = 0L, exit_strategy = "observation",
+        proposed_constraints = list(
+          list(id = "index", text = "Baclofen", kind = "index_event", disposition = "scope_logic", parameters = list(term = "baclofen")),
+          list(id = "adult", text = "Adults", kind = "other", disposition = "needs_clarification", disposition_reason = "Confirm the minimum age.")
+        )
+      ), scope_dispositions = list(dispositions = list(scope_logic = list(), concept_review = list(), needs_clarification = list()))))
+      list(status = "needs_clarification")
+    },
+    .package = "slashOhdsiStrategusAssistant"
+  )
+  output <- capture.output(result <- .studyAgentSlashCreateComputableRoleSelectionFresh(
+    "target", "Adults using baclofen", slashOhdsiAcpClient::acp_client(check = FALSE), root,
+    file.path(root, "imports"), offer_scope_draft = TRUE,
+    readline_with_navigation = function(prompt) if (grepl("Confirm scope", prompt, fixed = TRUE)) "CONFIRM" else "",
+    write_json = function(value, path) jsonlite::write_json(value, path, auto_unbox = TRUE)
+  ))
+  expect_identical(result$action, "retry")
+  expect_true(any(grepl("1. Scope logic (pending coverage check): Baclofen", output, fixed = TRUE)))
+  expect_true(any(grepl("2. Needs your decision: Adults", output, fixed = TRUE)))
+  expect_true(any(grepl("Confirm the minimum age", output, fixed = TRUE)))
+  expect_false(any(grepl("1. Needs your decision", output, fixed = TRUE)))
 })
 
 

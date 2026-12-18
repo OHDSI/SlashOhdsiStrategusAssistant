@@ -656,12 +656,26 @@
                                                           readline_with_navigation = readline,
                                                           is_back_signal = function(value) FALSE,
                                                           write_json = function(x, path) jsonlite::write_json(x, path, pretty = TRUE, auto_unbox = TRUE),
-                                                          offer_scope_draft = FALSE) {
+                                                          offer_scope_draft = FALSE,
+                                                          set_dialogue_context = function(...) invisible(NULL)) {
   if (!isTRUE(interactive)) stop("Creating a phenotype definition requires interactive scope and concept-set review.")
   if (!slashOhdsiAcpClient::acp_is_connected(client)) stop("ACP bridge unavailable; connect ACP before creating a phenotype definition.")
   artifact_dir <- file.path(output_dir, "phenotype-make-computable", tolower(role_label))
   dir.create(artifact_dir, recursive = TRUE, showWarnings = FALSE)
+  dialogue_phase <- "phenotype_statement"
+  context_environment <- environment()
   prompt <- function(text) {
+    if (!identical(dialogue_phase, "coverage_review")) {
+      fields <- c("index_event", "domain", "entry_limit", "prior_observation", "vocabulary", "exit_strategy", "supporting_term", "start_days", "end_days", "visit_term", "visit_overlap_mode", "scope")
+      known <- fields[vapply(fields, exists, logical(1), envir = context_environment, inherits = FALSE)]
+      set_dialogue_context(paste0(tolower(role_label), "_selection"), role_label, context = list(
+        review_step = dialogue_phase, active_prompt = text,
+        role_statement = substr(get0("narrative", envir = context_environment, ifnotfound = role_statement), 1L, 1000L),
+        scope_draft = get0("suggested_scope", envir = context_environment, ifnotfound = list()),
+        entered_scope_values = mget(known, envir = context_environment, inherits = FALSE),
+        guidance_boundary = "Explain the current decision without making clinical choices. Prior observation alone does not establish an exposure-free washout."
+      ))
+    }
     value <- readline_with_navigation(text)
     if (is_back_signal(value)) return(value)
     value <- trimws(as.character(value %||% ""))
@@ -677,6 +691,7 @@
   constraints_available <- FALSE
   reviewed_requirements <- list()
   if (isTRUE(offer_scope_draft)) {
+    dialogue_phase <- "phenotype_scope_draft"
     draft_choice <- tolower(prompt("Ask AI to suggest an editable starting scope for this supported cohort pattern? [Y/n]: "))
     if (is_back_signal(draft_choice)) return(draft_choice)
     if (!draft_choice %in% c("n", "no")) {
@@ -778,6 +793,7 @@
     cat("\nYou will now complete a scope checklist before creating the computable definition.\n")
   }
   cat("Answer each scope question deliberately.\n")
+  dialogue_phase <- "phenotype_scope_checklist"
   proceed <- prompt("Press Enter to continue or /back to return to cohort-source selection: ")
   if (is_back_signal(proceed)) return(proceed)
   cat("Provide a concise clinical term or phrase describing the index event or exposure.\n")
@@ -968,6 +984,7 @@
     cat("The ACP disposition catalog is unavailable. Retry after updating the services.\n")
     return(list(action = "retry"))
   }
+  dialogue_phase <- "coverage_review"
   repeat {
     unresolved <- which(vapply(proposed_constraints, function(item) {
       disposition <- item$disposition %||% "scope_logic"
@@ -997,25 +1014,61 @@
     for (i in seq_along(proposed_constraints)) {
       item <- proposed_constraints[[i]]
       result <- if (!is.null(preflight)) preflight$scope_coverage$results[[i]] %||% list() else list()
-      label <- switch(result$status %||% "", covered = "Implemented in scope", concept_review = "For concept-set review", requires_additional_authoring = "Requires additional authoring", "Needs your decision")
+      label <- if (is.null(preflight) && !i %in% unresolved) {
+        if (identical(item$disposition %||% "scope_logic", "concept_review")) "For concept-set review (pending coverage check)" else "Scope logic (pending coverage check)"
+      } else {
+        switch(result$status %||% "", covered = "Implemented in scope", concept_review = "For concept-set review", requires_additional_authoring = "Requires additional authoring", "Needs your decision")
+      }
       cat(sprintf("%s. %s: %s\n", i, label, item$text %||% ""))
+      if (i %in% unresolved && nzchar(trimws(as.character(item$disposition_reason %||% "")))) cat(sprintf("   Why: %s\n", item$disposition_reason))
     }
-    if (length(unresolved)) cat("Resolve the items needing a decision before proceeding.\n")
+    if (length(unresolved)) {
+      cat("Only the items marked 'Needs your decision' remain unresolved; the other items will be checked once these are resolved.\n")
+      cat("Select an item number to review its disposition. If its clinical rule cannot be expressed in this checklist, return and revise the statement or use Atlas authoring or R-based Capr development. Changing a disposition does not add an age or other clinical restriction.\n")
+      if (identical(tolower(role_label), "outcome")) cat("For a separate outcome cohort, describe the outcome event itself; timing after the target cohort's entry can be specified in the study's time-at-risk settings. Return and revise the statement if that is your intended design.\n")
+    }
     if (!is.null(preflight) && identical(preflight$status, "needs_additional_authoring")) cat("Requirements needing additional authoring cannot be emitted by the guided path.\n")
-    action <- tolower(prompt("Approve this scope and review plan [type APPROVE], edit a disposition [edit], or return [Enter]: "))
+    set_dialogue_context(paste0(tolower(role_label), "_selection"), role_label, context = list(
+      review_step = "phenotype_scope_coverage_review",
+      role_statement = substr(narrative, 1L, 1000L),
+      confirmed_scope = scope,
+      requirements = proposed_constraints,
+      guidance_boundary = "Explain the scope review and its unresolved requirements without choosing clinical criteria for the user."
+    ))
+    cat("Use /ohdsi followed by a question for guidance.\n")
+    action <- tolower(prompt("Type APPROVE to continue, enter a requirement number to edit it, or press Enter to return: "))
     if (is_back_signal(action)) return(action)
-    if (identical(action, "edit")) {
-      selected <- suppressWarnings(as.integer(prompt("Requirement number to edit: ")))
+    selected <- if (grepl("^[0-9]+$", action)) suppressWarnings(as.integer(action)) else NA_integer_
+    if (identical(action, "edit")) selected <- suppressWarnings(as.integer(prompt("Requirement number to edit: ")))
+    if (!is.na(selected) || identical(action, "edit")) {
       if (is.na(selected) || selected < 1L || selected > length(proposed_constraints)) { cat("Enter a valid requirement number.\n"); next }
       cat(sprintf("Requirement: %s\n", proposed_constraints[[selected]]$text %||% ""))
-      for (name in names(disposition_catalog)) cat(sprintf("- %s: %s\n", name, disposition_catalog[[name]]$consequence %||% ""))
-      choice <- prompt("Disposition: ")
+      cat("How should this requirement be handled?\n")
+      cat("1. Cohort definition: check whether the confirmed scope implements the requirement.\n")
+      cat("2. Concept selection: consider it when choosing concepts; this does not implement timing, age, or other cohort rules.\n")
+      cat("3. Still unclear: leave this requirement unresolved.\n")
+      cat("Enter a choice number, or press Enter to keep the current choice. Use /ohdsi followed by a question for guidance, or /back to return to cohort-source selection.\n")
+      selected_item <- proposed_constraints[[selected]]
+      set_dialogue_context(paste0(tolower(role_label), "_selection"), role_label, context = list(
+        review_step = "phenotype_disposition_review",
+        role_statement = substr(narrative, 1L, 1000L),
+        selected_requirement = list(id = selected_item$id %||% "", text = substr(selected_item$text %||% "", 1L, 500L),
+          kind = selected_item$kind %||% "", disposition = selected_item$disposition %||% "scope_logic",
+          rationale = substr(selected_item$disposition_reason %||% "", 1L, 500L)),
+        confirmed_scope = scope,
+        disposition_choices = disposition_catalog,
+        guidance_boundary = "Explain the choices and consequences. Do not choose clinical criteria or imply that concept selection implements timing or age rules."
+      ))
+      choice <- trimws(prompt("Choice [1, 2, or 3]: "))
       if (is_back_signal(choice)) return(choice)
+      if (!nzchar(choice)) next
+      if (choice %in% c("1", "2", "3")) choice <- c("scope_logic", "concept_review", "needs_clarification")[[as.integer(choice)]]
       if (!choice %in% names(disposition_catalog)) { cat("Choose a listed disposition.\n"); next }
       proposed_constraints[[selected]]$disposition <- choice
       next
     }
-    if (!identical(action, "approve")) return(list(action = "retry"))
+    if (!nzchar(action)) return(list(action = "retry"))
+    if (!identical(action, "approve")) { cat("Type APPROVE, enter a requirement number, or press Enter to return.\n"); next }
     if (length(unresolved) || is.null(preflight) || !identical(preflight$status, "scope_coverage_ready")) {
       cat("Resolve the outstanding items before approving this plan.\n")
       next
@@ -1116,6 +1169,7 @@
     role_label = role_label, narrative = narrative, scope = scope, review = review,
     client = client, artifact_dir = artifact_dir, imported_definition_dir = imported_definition_dir,
     readline_with_navigation = readline_with_navigation, is_back_signal = is_back_signal,
-    write_json = write_json, reviewed_requirements = reviewed_requirements
+    write_json = write_json, reviewed_requirements = reviewed_requirements,
+    set_dialogue_context = set_dialogue_context
   )
 }

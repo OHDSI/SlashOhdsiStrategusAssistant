@@ -381,11 +381,23 @@ Atlas cohort draft created from the validated R artifact.
   list(action = "handled", imported = list(imported), selected_source_ids = imported$source_id, selected_ids = imported$cohort_definition_id, records = list(imported$metadata))
 }
 
-.studyAgentSlashPmcReviewHandoff <- function(role_label, narrative, scope, review, client, artifact_dir, imported_definition_dir, readline_with_navigation, is_back_signal, write_json, download = TRUE, reviewed_requirements = list()) {
+.studyAgentSlashPmcReviewHandoff <- function(role_label, narrative, scope, review, client, artifact_dir, imported_definition_dir, readline_with_navigation, is_back_signal, write_json, download = TRUE, reviewed_requirements = list(), set_dialogue_context = function(...) invisible(NULL)) {
   is_back <- function(x) {
     is_back_signal(x) || tolower(trimws(as.character(x %||% ""))) %in% c("back", "/back")
   }
-  prompt <- function(text) { x <- trimws(as.character(readline_with_navigation(text) %||% "")); if (is_back(x)) return("/back"); sub("^['\\\"](.*)['\\\"]$", "\\1", x) }
+  review_phase <- "concept_review"
+  preview <- list()
+  prompt <- function(text) {
+    set_dialogue_context(paste0(tolower(role_label), "_selection"), role_label, context = list(
+      review_step = review_phase, active_prompt = text, role_statement = substr(narrative, 1L, 1000L),
+      confirmed_scope = scope, candidate_count = review$candidate_count %||% NULL,
+      search_runs = review$concept_provenance$search_runs %||% list(),
+      reviewed_requirements = reviewed_requirements,
+      policy_preview = head(preview, 20L), policy_preview_truncated = length(preview) > 20L,
+      guidance_boundary = "Explain review options and policy consequences; do not select concepts or approve a policy for the user."
+    ))
+    x <- trimws(as.character(readline_with_navigation(text) %||% "")); if (is_back(x)) return("/back"); sub("^['\\\"](.*)['\\\"]$", "\\1", x)
+  }
   urls <- review$review_urls %||% list()
   review_id <- trimws(as.character(review$review_id %||% ""))
   csv <- file.path(artifact_dir, "concept-review.csv")
@@ -551,7 +563,7 @@ Atlas cohort draft created from the validated R artifact.
     write_json(expanded, file.path(artifact_dir, "concept-review-expanded-response.json"))
     return(.studyAgentSlashPmcReviewHandoff(role_label, narrative, scope, expanded, client, artifact_dir,
       imported_definition_dir, readline_with_navigation, is_back_signal, write_json, download = TRUE,
-      reviewed_requirements = reviewed_requirements))
+      reviewed_requirements = reviewed_requirements, set_dialogue_context = set_dialogue_context))
   }
   if (identical(action, "revise")) {
     revised_term <- prompt(sprintf("Clinical search term [%s]: ", scope$index_event %||% ""))
@@ -581,7 +593,7 @@ Atlas cohort draft created from the validated R artifact.
     write_json(revised, file.path(artifact_dir, "concept-review-revised-response.json"))
     return(.studyAgentSlashPmcReviewHandoff(role_label, narrative, revised_scope, revised, client, artifact_dir,
       imported_definition_dir, readline_with_navigation, is_back_signal, write_json, download = TRUE,
-      reviewed_requirements = reviewed_requirements))
+      reviewed_requirements = reviewed_requirements, set_dialogue_context = set_dialogue_context))
   }
   if (identical(action, "later")) { download_review(when_missing = TRUE); return(list(action = "retry")) }
   if (identical(action, "atlas") && atlas_action) {
@@ -618,6 +630,7 @@ Atlas cohort draft created from the validated R artifact.
   }
   if (action %in% c("source", "scope", "")) return(list(action = "retry"))
   if (identical(action, "csv") && !zero) {
+    review_phase <- "concept_csv_review"
     if (as.integer(review$candidate_count %||% 0L) > 500L && !identical(prompt("This CSV has more than 500 candidates; Atlas is recommended. Download anyway [type DOWNLOAD]: "), "DOWNLOAD")) return(list(action = "retry"))
     downloaded <- tryCatch(download_review(when_missing = TRUE), error = function(error) error)
     if (inherits(downloaded, "error")) {
@@ -631,7 +644,7 @@ Atlas cohort draft created from the validated R artifact.
     cat(sprintf("\nOpen and review the candidate CSV: %s\n", csv))
     cat("Mark `x` in `review_include_concept` for each concept to keep, then save the CSV. Review any existing marks before continuing; no concept is approved automatically.\n")
     repeat {
-      chosen <- prompt(sprintf("Path to your saved reviewed CSV [%s; csv-help for instructions; /back returns to cohort-source selection]: ", csv))
+      chosen <- prompt("After completing your edits and saving the CSV, return here and choose:\n  Enter: use the CSV shown above\n  A file path: use a different saved CSV\n  /csv-help: view review instructions\n  /back: return to cohort-source selection\n")
       if (is_back(chosen)) return(list(action = "retry"))
       if (tolower(chosen) %in% c("csv-help", "/csv-help")) {
         cat("\nCSV review instructions:\n")
@@ -656,13 +669,23 @@ Atlas cohort draft created from the validated R artifact.
     preview <- unlist(lapply(sets, function(set) lapply(set$items, function(item) list(concept_set_name = set$name, concept_id = item$concept_id, concept_name = "external JSON", domain = item$domain, policy = if (isTRUE(item$is_excluded)) "Exclude" else "Include"))), recursive = FALSE)
   } else return(list(action = "retry"))
   .studyAgentSlashPmcPrintPreview(preview); approval_path <- file.path(artifact_dir, "concept-set-approval.json")
+  review_phase <- "concept_policy_approval"
   write_json(list(review_id = review$review_id %||% NULL, concept_sets = sets, approval_preview = preview), approval_path)
   cat(sprintf("Exact policy object saved to %s.\n", approval_path))
-  if (!identical(prompt("I explicitly approve this exact concept-set policy [type APPROVE]: "), "APPROVE")) return(list(action = "retry"))
+  repeat {
+    decision <- prompt("Type APPROVE to accept this exact concept-set policy, or REVISE to return to concept review: ")
+    if (is_back(decision) || identical(decision, "REVISE")) {
+      return(.studyAgentSlashPmcReviewHandoff(role_label, narrative, scope, review, client, artifact_dir,
+        imported_definition_dir, readline_with_navigation, is_back_signal, write_json,
+        download = FALSE, reviewed_requirements = reviewed_requirements, set_dialogue_context = set_dialogue_context))
+    }
+    if (identical(decision, "APPROVE")) break
+    cat("Type APPROVE to accept the policy or REVISE to change your review.\n")
+  }
   .studyAgentSlashPmcEmit(client, narrative, scope, sets, artifact_dir, imported_definition_dir, write_json, readline_with_navigation, role_label = role_label)
 }
 
-.studyAgentSlashCreateComputableRoleSelection <- function(role_label, role_statement, client, output_dir, imported_definition_dir, interactive = TRUE, readline_with_navigation = readline, is_back_signal = function(value) FALSE, write_json = function(x, path) jsonlite::write_json(x, path, pretty = TRUE, auto_unbox = TRUE), resume_saved_review = FALSE, offer_scope_draft = FALSE) {
+.studyAgentSlashCreateComputableRoleSelection <- function(role_label, role_statement, client, output_dir, imported_definition_dir, interactive = TRUE, readline_with_navigation = readline, is_back_signal = function(value) FALSE, write_json = function(x, path) jsonlite::write_json(x, path, pretty = TRUE, auto_unbox = TRUE), resume_saved_review = FALSE, offer_scope_draft = FALSE, set_dialogue_context = function(...) invisible(NULL)) {
   artifact_dir <- file.path(output_dir, "phenotype-make-computable", tolower(role_label)); state_path <- .studyAgentSlashPmcStatePath(artifact_dir)
   if (!file.exists(state_path)) {
     legacy_response <- file.path(artifact_dir, "concept-review-response.json")
@@ -679,12 +702,18 @@ Atlas cohort draft created from the validated R artifact.
   if (file.exists(state_path)) {
     state <- tryCatch(jsonlite::read_json(state_path, simplifyVector = FALSE), error = function(e) NULL)
     if (is.list(state) && identical(state$status %||% "", "awaiting_review")) {
+      set_dialogue_context(paste0(tolower(role_label), "_selection"), role_label, context = list(
+        review_step = "saved_concept_review", role_statement = state$narrative_statement %||% role_statement,
+        confirmed_scope = state$scope, review_status = state$status,
+        candidate_count = state$review$candidate_count %||% NULL,
+        guidance_boundary = "Explain resume and new review options without making the choice for the user."
+      ))
       if (isTRUE(resume_saved_review)) {
-        return(.studyAgentSlashPmcReviewHandoff(role_label, state$narrative_statement, state$scope, state$review, client, artifact_dir, imported_definition_dir, readline_with_navigation, is_back_signal, write_json, download = FALSE, reviewed_requirements = state$reviewed_requirements %||% list()))
+        return(.studyAgentSlashPmcReviewHandoff(role_label, state$narrative_statement, state$scope, state$review, client, artifact_dir, imported_definition_dir, readline_with_navigation, is_back_signal, write_json, download = FALSE, reviewed_requirements = state$reviewed_requirements %||% list(), set_dialogue_context = set_dialogue_context))
       }
       choice <- tolower(trimws(as.character(readline_with_navigation(sprintf("Saved %s review found\n  Options: `resume` continue the saved review (default), `new` start a new definition, `source` choose another source, or `/back`: ", role_label)) %||% "")))
       if (is_back_signal(choice)) return(choice)
-      if (choice %in% c("resume", "")) return(.studyAgentSlashPmcReviewHandoff(role_label, state$narrative_statement, state$scope, state$review, client, artifact_dir, imported_definition_dir, readline_with_navigation, is_back_signal, write_json, download = FALSE, reviewed_requirements = state$reviewed_requirements %||% list()))
+      if (choice %in% c("resume", "")) return(.studyAgentSlashPmcReviewHandoff(role_label, state$narrative_statement, state$scope, state$review, client, artifact_dir, imported_definition_dir, readline_with_navigation, is_back_signal, write_json, download = FALSE, reviewed_requirements = state$reviewed_requirements %||% list(), set_dialogue_context = set_dialogue_context))
       if (identical(choice, "source")) return(list(action = "retry"))
     }
   }
@@ -698,7 +727,8 @@ Atlas cohort draft created from the validated R artifact.
     readline_with_navigation = readline_with_navigation,
     is_back_signal = is_back_signal,
     write_json = write_json,
-    offer_scope_draft = offer_scope_draft
+    offer_scope_draft = offer_scope_draft,
+    set_dialogue_context = set_dialogue_context
   )
 }
 

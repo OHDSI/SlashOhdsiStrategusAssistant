@@ -300,7 +300,15 @@ testthat::test_that("invalid concept-set JSON re-prompts and accepts back", {
 })
 
 testthat::test_that("resumed CSV review downloads missing review artifacts", {
-  transcript <- new_shell_transcript(c("csv", "csv-help", "", ""))
+  transcript <- new_shell_transcript(c("csv", "/ohdsi How do I review this CSV?", "/csv-help", "", "/ohdsi What am I approving?", "v", "REVISE", "source"))
+  guidance_contexts <- list()
+  dialogue <- new_workflow_dialogue_session(
+    interactive = TRUE, input_provider = transcript$readline,
+    study_intent_getter = function() "baclofen users",
+    build_stage_context = function(studyIntent, dialogue_state) build_incidence_workflow_stage_context(studyIntent, dialogue_state),
+    call_dialogue = function(stage_context, message) { guidance_contexts[[length(guidance_contexts) + 1L]] <<- stage_context; list(status = "ok") },
+    render_response = function(response) invisible(NULL)
+  )
   artifact_dir <- tempfile("resumed-csv-review-")
   dir.create(artifact_dir, recursive = TRUE)
   review <- list(
@@ -337,15 +345,20 @@ testthat::test_that("resumed CSV review downloads missing review artifacts", {
   result <- .studyAgentSlashPmcReviewHandoff(
     role_label = "target", narrative = "baclofen users", scope = list(index_event = "baclofen"), review = review,
     client = slashOhdsiAcpClient::acp_client(check = FALSE), artifact_dir = artifact_dir,
-    imported_definition_dir = tempfile("imports-"), readline_with_navigation = transcript$readline,
+    imported_definition_dir = tempfile("imports-"), readline_with_navigation = function(prompt) dialogue$readline(prompt, allow_back = TRUE),
     is_back_signal = function(value) identical(value, "/back"),
-    write_json = function(value, path) jsonlite::write_json(value, path, auto_unbox = TRUE), download = FALSE
+    write_json = function(value, path) jsonlite::write_json(value, path, auto_unbox = TRUE), download = FALSE,
+    set_dialogue_context = dialogue$set_context
   )
 
   testthat::expect_identical(result$action, "retry")
+  testthat::expect_identical(vapply(guidance_contexts, function(x) x$legacy_context$review_step, character(1)), c("concept_csv_review", "concept_policy_approval"))
+  testthat::expect_identical(guidance_contexts[[2]]$legacy_context$policy_preview[[1]]$concept_name, "Baclofen")
   testthat::expect_setequal(downloaded, c("https://acp.example/review.csv", "https://acp.example/manifest.json"))
   testthat::expect_true(file.exists(file.path(artifact_dir, "concept-review.csv")))
   testthat::expect_true(file.exists(file.path(artifact_dir, "concept-review-manifest.json")))
+  testthat::expect_true(any(grepl("After completing your edits and saving the CSV", transcript$prompts(), fixed = TRUE)))
+  testthat::expect_true(any(grepl("/csv-help: view review instructions", transcript$prompts(), fixed = TRUE)))
   testthat::expect_true(transcript$expect_complete())
 })
 
@@ -605,16 +618,23 @@ testthat::test_that("incidence time-at-risk wizard recovers invalid values and p
   output_dir <- file.path(fixture_dir, "workflow")
   transcript <- new_shell_transcript(c(
     "", "ACE inhibitor", "Cough", "", "file", target_path, "y", "n", "file", outcome_path,
-    "n", "n", "bad", "/back", "1", "7", "Thirty days", "start", "0", "start", "30", "7", "n", "y", "y", "18,65"
+    "n", "n", "bad", "/back", "1", "7", "Thirty days", "start", "0", "start", "30", "/ohdsi What window did I enter?", "7", "n", "y", "y", "18,65"
   ))
+  tar_context <- NULL
   testthat::expect_error(
     runStrategusIncidenceShell(
       outputDir = output_dir, interactive = TRUE, showBanner = FALSE,
-      checkRuntime = FALSE, aiSupport = "enabled", inputProvider = transcript$readline
+      checkRuntime = FALSE, aiSupport = "enabled", inputProvider = transcript$readline,
+      acpFlowCaller = function(flow_name, body, url) {
+        if (!identical(flow_name, "workflow_context_dialogue")) stop("Unexpected ACP flow")
+        tar_context <<- body$stage_context
+        list(status = "ok", dialogue = list(answer = "Review the selected window."))
+      }
     ),
     "Shell transcript exhausted at prompt: Run Keeper review now"
   )
   settings <- jsonlite::read_json(file.path(output_dir, "analysis-settings", "time_at_risk_settings.json"), simplifyVector = FALSE)
+  testthat::expect_identical(tar_context$legacy_context$entered_time_at_risk_definitions[[1]]$endOffset, 30L)
   testthat::expect_identical(settings$time_at_risk_defs[[1]]$id, 7L)
   testthat::expect_identical(settings$time_at_risk_defs[[1]]$name, "Thirty days")
   testthat::expect_identical(settings$time_at_risk_defs[[1]]$endOffset, 30L)
