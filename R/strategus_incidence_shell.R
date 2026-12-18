@@ -1492,7 +1492,7 @@ Available exploration commands
         intent_response <- read_json(intent_split_path)
       } else {
         message("Calling ACP flow: phenotype_intent_split")
-        intent_response <- acp_try("/flows/phenotype_intent_split", list(study_intent = studyIntent), "intent_split")
+        intent_response <- acp_try("/flows/phenotype_intent_split", list(study_intent = studyIntent, workflow_context = "incidence"), "intent_split")
         write_json(intent_response, intent_split_path)
       }
       intent_core <- intent_response$intent_split %||% intent_response

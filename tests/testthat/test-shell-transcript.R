@@ -217,6 +217,23 @@ testthat::test_that("CohortMethod study plan retains every reviewed outcome and 
   testthat::expect_true(transcript$expect_complete())
 })
 
+testthat::test_that("incidence intent splitting sends workflow context", {
+  transcript <- new_shell_transcript(c("Pneumonia after antibiotics", "", "/quit"))
+  request <- NULL
+  result <- runStrategusIncidenceShell(
+    outputDir = tempfile("incidence-split-context-"), interactive = TRUE, showBanner = FALSE,
+    checkRuntime = FALSE, aiSupport = "enabled", inputProvider = transcript$readline,
+    acpFlowCaller = function(flow_name, body, url) {
+      testthat::expect_identical(flow_name, "phenotype_intent_split")
+      request <<- body
+      list(status = "ok", intent_split = list(status = "ok", target_statement = "Antibiotic users", outcome_statement = "Pneumonia", rationale = "Separate cohorts"))
+    }
+  )
+  testthat::expect_identical(result$status, "quit")
+  testthat::expect_identical(request$workflow_context, "incidence")
+  testthat::expect_identical(request$study_intent, "Pneumonia after antibiotics")
+})
+
 testthat::test_that("empty incidence recommendations return to the source menu", {
   transcript <- new_shell_transcript(c(
     "", "ACE inhibitor", "Heart failure", "", "ai"
