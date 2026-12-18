@@ -322,6 +322,9 @@
     scope = scope, concept_review_mode = "provided_only", concept_sets = concept_sets,
     reviewed_requirements = reviewed_requirements)
   write_json(emitted, file.path(artifact_dir, "emission-response.json"))
+  if (identical(emitted$status %||% "", "needs_additional_authoring")) {
+    cat("ACP could not verify the saved requirement ledger under the current coverage contract. The saved scope, concept review, and approval remain in place. Review the item-level emission response; untyped older requirements are not automatically reclassified. Preserve these artifacts before starting a new scope review.\n")
+  }
   if (!identical(emitted$status %||% "", "ok")) { cat(sprintf("ACP did not emit a definition (%s); review state is preserved in %s.\n", emitted$status %||% "unknown", artifact_dir)); return(list(action = "retry")) }
   validation <- emitted$validation %||% list(); server_environment <- validation$r_environment %||% list()
   local_environment <- .studyAgentSlashPmcLocalValidationEnvironment()

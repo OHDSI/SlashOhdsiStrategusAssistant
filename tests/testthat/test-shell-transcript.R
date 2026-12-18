@@ -218,6 +218,10 @@ testthat::test_that("CohortMethod study plan retains every reviewed outcome and 
 })
 
 testthat::test_that("incidence intent splitting sends workflow context", {
+  testthat::local_mocked_bindings(
+    .studyAgentSlashCreateAcpClient = function(...) slashOhdsiAcpClient::acp_client(check = FALSE),
+    .package = "slashOhdsiStrategusAssistant"
+  )
   transcript <- new_shell_transcript(c("Pneumonia after antibiotics", "", "/quit"))
   request <- NULL
   result <- runStrategusIncidenceShell(

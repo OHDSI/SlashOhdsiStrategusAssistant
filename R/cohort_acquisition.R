@@ -993,13 +993,16 @@
     return(list(action = "retry"))
   }
   dialogue_phase <- "coverage_review"
+  excluded_constraints <- list()
+  manually_edited <- character()
   repeat {
-    unresolved <- which(vapply(proposed_constraints, function(item) {
-      disposition <- item$disposition %||% "scope_logic"
-      !disposition %in% names(disposition_catalog) || identical(disposition, "needs_clarification")
-    }, logical(1)))
-    preflight <- NULL
-    if (!length(unresolved)) {
+    invalid_disposition <- vapply(proposed_constraints, function(item) {
+      !((item$disposition %||% "scope_logic") %in% names(disposition_catalog))
+    }, logical(1))
+    if (any(invalid_disposition)) {
+      cat("The scope draft contains an invalid disposition. Retry the scope draft.\n")
+      return(list(action = "retry"))
+    }
       preflight <- .studyAgentSlashAcpPhenotypeMakeComputable(
         client, narrative_statement = narrative, confirmed_scope = TRUE, scope = scope,
         reviewed_requirements = proposed_constraints, coverage_preflight = TRUE
@@ -1013,16 +1016,34 @@
       coverage_results <- preflight$scope_coverage$results %||% list()
       expected_ids <- vapply(proposed_constraints, function(item) as.character(item$id %||% ""), character(1))
       result_ids <- vapply(coverage_results, function(item) as.character(item$id %||% ""), character(1))
-      if (length(coverage_results) != length(proposed_constraints) || anyDuplicated(expected_ids) || !identical(result_ids, expected_ids)) {
+      statuses <- vapply(coverage_results, function(item) as.character(item$status %||% ""), character(1))
+      complete <- preflight$scope_coverage$complete
+      if (length(coverage_results) != length(proposed_constraints) || any(!nzchar(expected_ids)) || anyDuplicated(expected_ids) || !identical(result_ids, expected_ids) ||
+          any(!statuses %in% c("covered", "concept_review", "needs_clarification", "requires_additional_authoring")) ||
+          !is.logical(complete) || length(complete) != 1L || is.na(complete) ||
+          !identical(complete, all(statuses %in% c("covered", "concept_review"))) ||
+          !identical(complete, identical(preflight$status, "scope_coverage_ready"))) {
         cat("ACP returned an incomplete or mismatched coverage report. Review the saved preflight response before retrying.\n")
         return(list(action = "retry"))
       }
+    for (i in seq_along(proposed_constraints)) {
+      item <- proposed_constraints[[i]]
+      result <- coverage_results[[i]]
+      if (identical(item$disposition %||% "scope_logic", "needs_clarification") &&
+          !(item$id %||% "") %in% manually_edited &&
+          identical(result$status, "covered") && identical(result$evidence$suggested_disposition %||% "", "scope_logic") &&
+          (item$kind %||% "") %in% c("index_event", "domain", "entry_limit", "prior_observation", "exit_strategy")) {
+        proposed_constraints[[i]]$disposition <- "scope_logic"
+      }
     }
+    unresolved <- which(vapply(proposed_constraints, function(item) identical(item$disposition %||% "scope_logic", "needs_clarification"), logical(1)))
     cat("\nScope coverage review:\n")
     for (i in seq_along(proposed_constraints)) {
       item <- proposed_constraints[[i]]
       result <- if (!is.null(preflight)) preflight$scope_coverage$results[[i]] %||% list() else list()
-      label <- if (is.null(preflight) && !i %in% unresolved) {
+      label <- if (i %in% unresolved) {
+        "Needs your decision"
+      } else if (is.null(preflight) && !i %in% unresolved) {
         if (identical(item$disposition %||% "scope_logic", "concept_review")) "For concept-set review (pending coverage check)" else "Scope logic (pending coverage check)"
       } else {
         switch(result$status %||% "", covered = "Implemented in scope", concept_review = "For concept-set review", requires_additional_authoring = "Requires additional authoring", "Needs your decision")
@@ -1031,9 +1052,9 @@
       if (i %in% unresolved && nzchar(trimws(as.character(item$disposition_reason %||% "")))) cat(sprintf("   Why: %s\n", item$disposition_reason))
     }
     if (length(unresolved)) {
-      cat("Only the items marked 'Needs your decision' remain unresolved; the other items will be checked once these are resolved.\n")
+      cat("Items marked 'Needs your decision' remain unresolved.\n")
       cat("Select an item number to review its disposition. If its clinical rule cannot be expressed in this checklist, return and revise the statement or use Atlas authoring or R-based Capr development. Changing a disposition does not add an age or other clinical restriction.\n")
-      if (identical(tolower(role_label), "outcome")) cat("For a separate outcome cohort, describe the outcome event itself; timing after the target cohort's entry can be specified in the study's time-at-risk settings. Return and revise the statement if that is your intended design.\n")
+      if (isTRUE(incidence_outcome_guidance) && identical(tolower(role_label), "outcome")) cat("For an incidence analysis, timing relative to target entry can be specified in the study's time-at-risk settings. Outcome cohorts can also have their own clinical or temporal criteria.\n")
     }
     if (!is.null(preflight) && identical(preflight$status, "needs_additional_authoring")) cat("Requirements needing additional authoring cannot be emitted by the guided path.\n")
     set_dialogue_context(paste0(tolower(role_label), "_selection"), role_label, context = list(
@@ -1041,6 +1062,7 @@
       role_statement = substr(narrative, 1L, 1000L),
       confirmed_scope = scope,
       requirements = proposed_constraints,
+      scope_coverage = preflight$scope_coverage,
       concept_review_options = "The next review may offer CSV review and Atlas/ACP concept-set JSON; Atlas review is available when configured. Options depend on candidate availability.",
       guidance_boundary = "Explain the scope review and its unresolved requirements without choosing clinical criteria for the user. Do not imply that Atlas is the only concept-review option."
     ))
@@ -1056,6 +1078,7 @@
       cat("1. Cohort definition: check whether the confirmed scope implements the requirement.\n")
       cat("2. Concept selection: consider it when choosing concepts; this does not implement timing, age, or other cohort rules.\n")
       cat("3. Still unclear: leave this requirement unresolved.\n")
+      cat("4. Not a narrative requirement: remove this AI-proposed item from coverage, retaining your decision in the review ledger.\n")
       cat("Enter a choice number, or press Enter to keep the current choice. Use /ohdsi followed by a question for guidance, or /back to return to cohort-source selection.\n")
       selected_item <- proposed_constraints[[selected]]
       set_dialogue_context(paste0(tolower(role_label), "_selection"), role_label, context = list(
@@ -1068,12 +1091,30 @@
         disposition_choices = disposition_catalog,
         guidance_boundary = "Explain the choices and consequences. Do not choose clinical criteria or imply that concept selection implements timing or age rules."
       ))
-      choice <- trimws(prompt("Choice [1, 2, or 3]: "))
+      choice <- trimws(prompt("Choice [1, 2, or 3] or 4 if not a narrative requirement: "))
       if (is_back_signal(choice)) return(choice)
       if (!nzchar(choice)) next
+      if (identical(choice, "4")) {
+        confirmation <- prompt("Type NOT REQUIRED to confirm this item is not a requirement of your narrative: ")
+        if (!identical(confirmation, "NOT REQUIRED")) next
+        excluded_constraints[[length(excluded_constraints) + 1L]] <- selected_item
+        proposed_constraints <- proposed_constraints[-selected]
+        requirement_ledger$excluded_proposals <- excluded_constraints
+        write_json(requirement_ledger, requirements_path)
+        if (!length(proposed_constraints)) {
+          proposed_constraints <- list(list(id = "confirmed_index_event", text = sprintf("Confirmed index event: %s", scope$index_event), kind = "index_event", disposition = "scope_logic", parameters = list(term = scope$index_event)))
+        }
+        next
+      }
       if (choice %in% c("1", "2", "3")) choice <- c("scope_logic", "concept_review", "needs_clarification")[[as.integer(choice)]]
       if (!choice %in% names(disposition_catalog)) { cat("Choose a listed disposition.\n"); next }
+      if (identical(choice, "concept_review") && identical(selected_item$kind %||% "", "other")) {
+        confirmation <- prompt("Type CLINICAL CONTENT to confirm this item contains only clinical concept-selection content and no cohort, age, timing, or observation rule: ")
+        if (!identical(confirmation, "CLINICAL CONTENT")) next
+        proposed_constraints[[selected]]$kind <- "clinical_concept"
+      }
       proposed_constraints[[selected]]$disposition <- choice
+      manually_edited <- union(manually_edited, selected_item$id %||% "")
       next
     }
     if (!nzchar(action)) return(list(action = "retry"))
@@ -1085,6 +1126,7 @@
     break
   }
   requirement_ledger$reviewed_dispositions <- proposed_constraints
+  requirement_ledger$excluded_proposals <- excluded_constraints
   requirement_ledger$disposition_catalog <- scope_draft_response$scope_dispositions
   requirement_ledger$coverage_profile <- scope_draft_response$scope_coverage_profile
   write_json(requirement_ledger, requirements_path)

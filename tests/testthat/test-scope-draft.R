@@ -272,13 +272,13 @@ test_that("reviewed concept disposition reaches concept review after scope prefl
       if (isTRUE(args$scope_draft)) return(list(scope_draft = list(
         status = "supported", index_event = "GI bleed", domain = "Condition",
         entry_limit = "All", prior_observation_days = 0L, exit_strategy = "observation",
-        proposed_constraints = list(list(id = "site", text = "Upper or lower GI bleed", kind = "other", disposition = "concept_review"))
+        proposed_constraints = list(list(id = "site", text = "Upper or lower GI bleed", kind = "clinical_concept", disposition = "concept_review"))
       ), scope_dispositions = list(dispositions = list(
         scope_logic = list(consequence = "Check scope"),
         concept_review = list(consequence = "Review concepts"),
         needs_clarification = list(consequence = "Clarify first")
       )), scope_coverage_profile = list(profile = list(id = "guided_capr", version = 1L))))
-      if (isTRUE(args$coverage_preflight)) return(list(status = "scope_coverage_ready", scope_coverage = list(results = list(list(id = "site", text = "Upper or lower GI bleed", status = "concept_review")))))
+      if (isTRUE(args$coverage_preflight)) return(list(status = "scope_coverage_ready", scope_coverage = list(complete = TRUE, results = list(list(id = "site", text = "Upper or lower GI bleed", status = "concept_review")))))
       if (isTRUE(args$confirmed_scope)) return(list(status = "needs_concept_review", review_id = "test", candidate_count = 0L))
       list(status = "needs_clarification")
     },
@@ -326,6 +326,7 @@ test_that("one unresolved requirement does not label the whole scope unresolved"
           list(id = "adult", text = "Adults", kind = "other", disposition = "needs_clarification", disposition_reason = "Confirm the minimum age.")
         )
       ), scope_dispositions = list(dispositions = list(scope_logic = list(), concept_review = list(), needs_clarification = list()))))
+      if (isTRUE(args$coverage_preflight)) return(list(status = "needs_additional_authoring", scope_coverage = list(complete = FALSE, results = list(list(id = "index", status = "covered"), list(id = "adult", status = "needs_clarification")))))
       list(status = "needs_clarification")
     },
     .package = "slashOhdsiStrategusAssistant"
@@ -337,10 +338,128 @@ test_that("one unresolved requirement does not label the whole scope unresolved"
     write_json = function(value, path) jsonlite::write_json(value, path, auto_unbox = TRUE)
   ))
   expect_identical(result$action, "retry")
-  expect_true(any(grepl("1. Scope logic (pending coverage check): Baclofen", output, fixed = TRUE)))
+  expect_true(any(grepl("1. Implemented in scope: Baclofen", output, fixed = TRUE)))
   expect_true(any(grepl("2. Needs your decision: Adults", output, fixed = TRUE)))
   expect_true(any(grepl("Confirm the minimum age", output, fixed = TRUE)))
   expect_false(any(grepl("1. Needs your decision", output, fixed = TRUE)))
+})
+
+test_that("a user can reject a mistaken proposed requirement and preserve the decision", {
+  root <- tempfile("scope-not-required-")
+  dir.create(root)
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+  actions <- c("1", "4", "NOT REQUIRED", "APPROVE")
+  requests <- list()
+  local_mocked_bindings(
+    .studyAgentSlashAcpPhenotypeMakeComputable = function(...) {
+      args <- list(...)
+      requests[[length(requests) + 1L]] <<- args
+      if (isTRUE(args$scope_draft)) return(list(scope_draft = list(
+        status = "supported", index_event = "example condition", domain = "Condition",
+        entry_limit = "All", prior_observation_days = 0L, exit_strategy = "observation",
+        proposed_constraints = list(list(id = "choice", text = "First versus all?", kind = "entry_limit", disposition = "needs_clarification"))
+      ), scope_dispositions = list(dispositions = list(scope_logic = list(), concept_review = list(), needs_clarification = list()))))
+      if (isTRUE(args$coverage_preflight)) {
+        if (identical(args$reviewed_requirements[[1]]$id, "choice")) return(list(status = "needs_additional_authoring", scope_coverage = list(complete = FALSE, results = list(list(id = "choice", status = "needs_clarification")))))
+        return(list(status = "scope_coverage_ready", scope_coverage = list(complete = TRUE, results = list(list(id = "confirmed_index_event", status = "covered")))))
+      }
+      list(status = "needs_concept_review")
+    },
+    .studyAgentSlashPmcReviewHandoff = function(..., reviewed_requirements) list(action = "retry", reviewed = reviewed_requirements),
+    .package = "slashOhdsiStrategusAssistant"
+  )
+  result <- .studyAgentSlashCreateComputableRoleSelectionFresh(
+    "outcome", "example condition", slashOhdsiAcpClient::acp_client(check = FALSE), root,
+    file.path(root, "imports"), offer_scope_draft = TRUE,
+    readline_with_navigation = function(prompt) {
+      if (grepl("Confirm scope", prompt, fixed = TRUE)) return("CONFIRM")
+      if (grepl("Type APPROVE to continue", prompt, fixed = TRUE) || grepl("Choice [1, 2, or 3]", prompt, fixed = TRUE) || grepl("Type NOT REQUIRED", prompt, fixed = TRUE)) {
+        value <- actions[[1L]]
+        actions <<- actions[-1L]
+        return(value)
+      }
+      ""
+    },
+    write_json = function(value, path) jsonlite::write_json(value, path, auto_unbox = TRUE)
+  )
+  ledger <- jsonlite::read_json(file.path(root, "phenotype-make-computable", "outcome", "scope-authoring-requirements.json"), simplifyVector = FALSE)
+  expect_identical(ledger$excluded_proposals[[1]]$id, "choice")
+  expect_identical(ledger$proposed_constraints[[1]]$id, "choice")
+  expect_identical(ledger$reviewed_requirements[[1]]$id, "confirmed_index_event")
+  expect_identical(ledger$approval, "accepted_after_scope_confirmation")
+  expect_identical(result$reviewed[[1]]$id, "confirmed_index_event")
+})
+
+test_that("matching checklist decisions and clinical content need one coverage approval", {
+  root <- tempfile("scope-reconciled-")
+  dir.create(root)
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+  approval_count <- 0L
+  local_mocked_bindings(
+    .studyAgentSlashAcpPhenotypeMakeComputable = function(...) {
+      args <- list(...)
+      if (isTRUE(args$scope_draft)) return(list(scope_draft = list(
+        status = "supported", index_event = "example event", domain = "Condition", entry_limit = "All",
+        prior_observation_days = 0L, exit_strategy = "observation",
+        proposed_constraints = list(
+          list(id = "index", text = "Example event", kind = "index_event", parameters = list(term = "example event"), disposition = "needs_clarification"),
+          list(id = "content", text = "Both specified clinical forms", kind = "clinical_concept", disposition = "concept_review")
+        ), open_questions = list(list(id = "entry", field = "entry_limit", text = "First or all?"))
+      ), scope_dispositions = list(dispositions = list(scope_logic = list(), concept_review = list(), needs_clarification = list()))))
+      if (isTRUE(args$coverage_preflight)) return(list(status = "scope_coverage_ready", scope_coverage = list(complete = TRUE, results = list(
+        list(id = "index", status = "covered", evidence = list(suggested_disposition = "scope_logic")),
+        list(id = "content", status = "concept_review")
+      ))))
+      list(status = "needs_concept_review")
+    },
+    .studyAgentSlashPmcReviewHandoff = function(..., reviewed_requirements) list(action = "retry", reviewed = reviewed_requirements),
+    .package = "slashOhdsiStrategusAssistant"
+  )
+  result <- .studyAgentSlashCreateComputableRoleSelectionFresh(
+    "outcome", "example event including both clinical forms", slashOhdsiAcpClient::acp_client(check = FALSE), root,
+    file.path(root, "imports"), offer_scope_draft = TRUE,
+    readline_with_navigation = function(prompt) {
+      if (grepl("Confirm scope", prompt, fixed = TRUE)) return("CONFIRM")
+      if (grepl("Type APPROVE to continue", prompt, fixed = TRUE)) { approval_count <<- approval_count + 1L; return("APPROVE") }
+      ""
+    }, write_json = function(value, path) jsonlite::write_json(value, path, auto_unbox = TRUE)
+  )
+  ledger <- jsonlite::read_json(file.path(root, "phenotype-make-computable", "outcome", "scope-authoring-requirements.json"), simplifyVector = FALSE)
+  expect_identical(approval_count, 1L)
+  expect_identical(ledger$proposed_constraints[[1]]$disposition, "needs_clarification")
+  expect_identical(result$reviewed[[1]]$disposition, "scope_logic")
+  expect_identical(result$reviewed[[2]]$disposition, "concept_review")
+  expect_identical(ledger$confirmed_scope$entry_limit, "All")
+  expect_identical(ledger$approval, "accepted_after_scope_confirmation")
+})
+
+test_that("an incomplete ACP coverage report cannot be approved", {
+  root <- tempfile("scope-invalid-report-")
+  dir.create(root)
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+  approval_prompted <- FALSE
+  local_mocked_bindings(
+    .studyAgentSlashAcpPhenotypeMakeComputable = function(...) {
+      args <- list(...)
+      if (isTRUE(args$scope_draft)) return(list(scope_draft = list(
+        status = "supported", index_event = "event", domain = "Condition", entry_limit = "All",
+        prior_observation_days = 0L, exit_strategy = "observation",
+        proposed_constraints = list(list(id = "index", text = "event", kind = "index_event", parameters = list(term = "event")))
+      ), scope_dispositions = list(dispositions = list(scope_logic = list(), concept_review = list(), needs_clarification = list()))))
+      list(status = "scope_coverage_ready", scope_coverage = list(results = list(list(id = "index", status = "covered"))))
+    }, .package = "slashOhdsiStrategusAssistant"
+  )
+  output <- capture.output(result <- .studyAgentSlashCreateComputableRoleSelectionFresh(
+    "target", "event", slashOhdsiAcpClient::acp_client(check = FALSE), root, file.path(root, "imports"),
+    offer_scope_draft = TRUE, readline_with_navigation = function(prompt) {
+      if (grepl("Confirm scope", prompt, fixed = TRUE)) return("CONFIRM")
+      if (grepl("Type APPROVE", prompt, fixed = TRUE)) approval_prompted <<- TRUE
+      ""
+    }, write_json = function(value, path) jsonlite::write_json(value, path, auto_unbox = TRUE)
+  ))
+  expect_identical(result$action, "retry")
+  expect_false(approval_prompted)
+  expect_true(any(grepl("incomplete or mismatched coverage report", output, fixed = TRUE)))
 })
 
 
