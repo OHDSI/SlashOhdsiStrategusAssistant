@@ -165,6 +165,54 @@ test_that("phenotype make-computable runtime forwards the reviewed requirements 
   expect_identical(captured[[1L]]$reviewed_requirements[[1L]]$id, "route")
 })
 
+test_that("incidence outcome guidance preserves the statement and dialogue prompt", {
+  root <- tempfile("incidence-outcome-guidance-")
+  dir.create(root)
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+  statement <- "Pneumonia within 30 days after antibiotic initiation"
+  calls <- list()
+  guidance <- NULL
+  statement_prompts <- 0L
+  dialogue <- new_workflow_dialogue_session(
+    study_intent_getter = function() "Pneumonia following antibiotic initiation",
+    build_stage_context = function(studyIntent, dialogue_state) build_incidence_workflow_stage_context(studyIntent, dialogue_state),
+    call_dialogue = function(stage_context, message) { guidance <<- stage_context; list(status = "ok") },
+    render_response = function(response) invisible(NULL),
+    input_provider = function(prompt) {
+      if (grepl("Press Enter to build a computable phenotype", prompt, fixed = TRUE)) {
+        statement_prompts <<- statement_prompts + 1L
+        if (statement_prompts == 1L) return("/ohdsi Where does timing belong?")
+      }
+      ""
+    }
+  )
+  local_mocked_bindings(
+    .studyAgentSlashAcpPhenotypeMakeComputable = function(...) {
+      calls[[length(calls) + 1L]] <<- list(...)
+      list(status = "unavailable", error = "fixture")
+    },
+    .package = "slashOhdsiStrategusAssistant"
+  )
+  output <- capture.output(.studyAgentSlashCreateComputableRoleSelectionFresh(
+    "outcome", statement, slashOhdsiAcpClient::acp_client(check = FALSE), root,
+    file.path(root, "imports"), offer_scope_draft = TRUE, incidence_outcome_guidance = TRUE,
+    readline_with_navigation = function(prompt) dialogue$readline(prompt, allow_back = TRUE),
+    set_dialogue_context = dialogue$set_context
+  ))
+  expect_true(any(grepl("time-at-risk settings later determine", output, fixed = TRUE)))
+  expect_true(any(grepl("own clinical or temporal criteria", output, fixed = TRUE)))
+  expect_identical(calls[[1]]$narrative_statement, statement)
+  expect_identical(statement_prompts, 2L)
+  expect_identical(guidance$entities$active_role, "outcome")
+  expect_match(guidance$legacy_context$outcome_timing_guidance, "own clinical or temporal criteria", fixed = TRUE)
+  other_output <- capture.output(.studyAgentSlashCreateComputableRoleSelectionFresh(
+    "outcome", statement, slashOhdsiAcpClient::acp_client(check = FALSE), root,
+    file.path(root, "imports"), offer_scope_draft = TRUE,
+    readline_with_navigation = function(prompt) ""
+  ))
+  expect_false(any(grepl("time-at-risk settings later determine", other_output, fixed = TRUE)))
+})
+
 test_that("reviewed concept disposition reaches concept review after scope preflight", {
   root <- tempfile("scope-disposition-")
   dir.create(root)

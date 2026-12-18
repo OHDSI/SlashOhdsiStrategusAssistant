@@ -685,7 +685,7 @@ Atlas cohort draft created from the validated R artifact.
   .studyAgentSlashPmcEmit(client, narrative, scope, sets, artifact_dir, imported_definition_dir, write_json, readline_with_navigation, role_label = role_label)
 }
 
-.studyAgentSlashCreateComputableRoleSelection <- function(role_label, role_statement, client, output_dir, imported_definition_dir, interactive = TRUE, readline_with_navigation = readline, is_back_signal = function(value) FALSE, write_json = function(x, path) jsonlite::write_json(x, path, pretty = TRUE, auto_unbox = TRUE), resume_saved_review = FALSE, offer_scope_draft = FALSE, set_dialogue_context = function(...) invisible(NULL)) {
+.studyAgentSlashCreateComputableRoleSelection <- function(role_label, role_statement, client, output_dir, imported_definition_dir, interactive = TRUE, readline_with_navigation = readline, is_back_signal = function(value) FALSE, write_json = function(x, path) jsonlite::write_json(x, path, pretty = TRUE, auto_unbox = TRUE), resume_saved_review = FALSE, offer_scope_draft = FALSE, set_dialogue_context = function(...) invisible(NULL), incidence_outcome_guidance = FALSE) {
   artifact_dir <- file.path(output_dir, "phenotype-make-computable", tolower(role_label)); state_path <- .studyAgentSlashPmcStatePath(artifact_dir)
   if (!file.exists(state_path)) {
     legacy_response <- file.path(artifact_dir, "concept-review-response.json")
@@ -728,7 +728,8 @@ Atlas cohort draft created from the validated R artifact.
     is_back_signal = is_back_signal,
     write_json = write_json,
     offer_scope_draft = offer_scope_draft,
-    set_dialogue_context = set_dialogue_context
+    set_dialogue_context = set_dialogue_context,
+    incidence_outcome_guidance = incidence_outcome_guidance
   )
 }
 

@@ -535,7 +535,7 @@ runStrategusIncidenceShell <- function(outputDir = "demo-strategus-cohort-incide
     if (is.null(dialogue_acp_client$client) && !ensure_workflow_dialogue_client(acpUrl)) stop("ACP bridge unavailable.")
     preparation <- .studyAgentSlashPreparePhenotypeConversion(client = dialogue_acp_client$client, phenotype_id = phenotype_id, role_label = role_label, output_dir = output_dir, workflow_type = "incidence", display = FALSE)
     cat(sprintf("A local OMOP cohort definition has not been created. Source evidence is saved at %s. Next, confirm or revise the working OMOP cohort statement and answer the scope questions.\n", preparation$artifact_dir %||% "phenotype-conversion"))
-    .studyAgentSlashCreateComputableRoleSelection(role_label, if (identical(role_label, "target")) target_statement else outcome_statement, dialogue_acp_client$client, output_dir, imported_definition_dir, interactive, readline_with_navigation, is_back_signal, write_json, set_dialogue_context = set_dialogue_context)
+    .studyAgentSlashCreateComputableRoleSelection(role_label, if (identical(role_label, "target")) target_statement else outcome_statement, dialogue_acp_client$client, output_dir, imported_definition_dir, interactive, readline_with_navigation, is_back_signal, write_json, set_dialogue_context = set_dialogue_context, incidence_outcome_guidance = TRUE)
   }
 
   seed_db_details_template <- function(path) {
@@ -1569,7 +1569,7 @@ Available exploration commands
       prompt_file_imports = prompt_file_cohort_imports,
       prompt_directory_imports = prompt_directory_cohort_imports,
       prompt_phenotype_library_imports = prompt_phenotype_library_imports,
-      prompt_create_computable = function(role_label, allow_multiple = FALSE, resume_saved_review = FALSE) { if (is.null(dialogue_acp_client$client) && !ensure_workflow_dialogue_client(acpUrl)) stop("ACP bridge unavailable."); .studyAgentSlashCreateComputableRoleSelection(role_label, if (identical(role_label, "target")) target_statement else outcome_statement, dialogue_acp_client$client, output_dir, imported_definition_dir, interactive, readline_with_navigation, is_back_signal, write_json, resume_saved_review = resume_saved_review, offer_scope_draft = isTRUE(ai_enabled), set_dialogue_context = set_dialogue_context) },
+      prompt_create_computable = function(role_label, allow_multiple = FALSE, resume_saved_review = FALSE) { if (is.null(dialogue_acp_client$client) && !ensure_workflow_dialogue_client(acpUrl)) stop("ACP bridge unavailable."); .studyAgentSlashCreateComputableRoleSelection(role_label, if (identical(role_label, "target")) target_statement else outcome_statement, dialogue_acp_client$client, output_dir, imported_definition_dir, interactive, readline_with_navigation, is_back_signal, write_json, resume_saved_review = resume_saved_review, offer_scope_draft = isTRUE(ai_enabled), set_dialogue_context = set_dialogue_context, incidence_outcome_guidance = TRUE) },
       selection_record_from_import = selection_record_from_import
     )
     if (is_back_signal(imported_target_selection)) next
@@ -1892,7 +1892,7 @@ Available exploration commands
       prompt_file_imports = prompt_file_cohort_imports,
       prompt_directory_imports = prompt_directory_cohort_imports,
       prompt_phenotype_library_imports = prompt_phenotype_library_imports,
-      prompt_create_computable = function(role_label, allow_multiple = FALSE, resume_saved_review = FALSE) { if (is.null(dialogue_acp_client$client) && !ensure_workflow_dialogue_client(acpUrl)) stop("ACP bridge unavailable."); .studyAgentSlashCreateComputableRoleSelection(role_label, if (identical(role_label, "target")) target_statement else outcome_statement, dialogue_acp_client$client, output_dir, imported_definition_dir, interactive, readline_with_navigation, is_back_signal, write_json, resume_saved_review = resume_saved_review, offer_scope_draft = isTRUE(ai_enabled), set_dialogue_context = set_dialogue_context) },
+      prompt_create_computable = function(role_label, allow_multiple = FALSE, resume_saved_review = FALSE) { if (is.null(dialogue_acp_client$client) && !ensure_workflow_dialogue_client(acpUrl)) stop("ACP bridge unavailable."); .studyAgentSlashCreateComputableRoleSelection(role_label, if (identical(role_label, "target")) target_statement else outcome_statement, dialogue_acp_client$client, output_dir, imported_definition_dir, interactive, readline_with_navigation, is_back_signal, write_json, resume_saved_review = resume_saved_review, offer_scope_draft = isTRUE(ai_enabled), set_dialogue_context = set_dialogue_context, incidence_outcome_guidance = TRUE) },
       selection_record_from_import = selection_record_from_import
     )
     if (is_back_signal(imported_outcome_selection)) next

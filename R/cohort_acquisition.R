@@ -657,12 +657,18 @@
                                                           is_back_signal = function(value) FALSE,
                                                           write_json = function(x, path) jsonlite::write_json(x, path, pretty = TRUE, auto_unbox = TRUE),
                                                           offer_scope_draft = FALSE,
-                                                          set_dialogue_context = function(...) invisible(NULL)) {
+                                                          set_dialogue_context = function(...) invisible(NULL),
+                                                          incidence_outcome_guidance = FALSE) {
   if (!isTRUE(interactive)) stop("Creating a phenotype definition requires interactive scope and concept-set review.")
   if (!slashOhdsiAcpClient::acp_is_connected(client)) stop("ACP bridge unavailable; connect ACP before creating a phenotype definition.")
   artifact_dir <- file.path(output_dir, "phenotype-make-computable", tolower(role_label))
   dir.create(artifact_dir, recursive = TRUE, showWarnings = FALSE)
   dialogue_phase <- "phenotype_statement"
+  outcome_guidance <- if (isTRUE(incidence_outcome_guidance) && identical(tolower(role_label), "outcome")) {
+    paste("In an incidence analysis, time-at-risk settings later determine when outcome events count relative to target cohort entry, such as within 30 days.",
+      "The outcome cohort can also include its own clinical or temporal criteria when the study requires them.",
+      "Review the outcome statement and retain or revise it to describe the definition you intend.")
+  } else NULL
   context_environment <- environment()
   prompt <- function(text) {
     if (!identical(dialogue_phase, "coverage_review")) {
@@ -671,6 +677,7 @@
       set_dialogue_context(paste0(tolower(role_label), "_selection"), role_label, context = list(
         review_step = dialogue_phase, active_prompt = text,
         role_statement = substr(get0("narrative", envir = context_environment, ifnotfound = role_statement), 1L, 1000L),
+        outcome_timing_guidance = if (identical(dialogue_phase, "phenotype_statement")) outcome_guidance else NULL,
         scope_draft = get0("suggested_scope", envir = context_environment, ifnotfound = list()),
         entered_scope_values = mget(known, envir = context_environment, inherits = FALSE),
         guidance_boundary = "Explain the current decision without making clinical choices. Prior observation alone does not establish an exposure-free washout."
@@ -682,6 +689,7 @@
     sub("^['\\\"](.*)['\\\"]$", "\\1", value)
   }
   default_narrative <- trimws(as.character(role_statement %||% ""))
+  if (!is.null(outcome_guidance)) cat(sprintf("\n%s\n", outcome_guidance))
   narrative <- prompt(sprintf("Press Enter to build a computable phenotype for the %s, or type a revised statement [%s]: ", tolower(role_label), default_narrative))
   if (!nzchar(narrative)) narrative <- default_narrative
   if (!nzchar(narrative)) return(list(action = "retry"))
