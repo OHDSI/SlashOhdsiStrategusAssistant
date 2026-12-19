@@ -34,6 +34,7 @@ run_supporting_condition_scope_draft <- function(bounds_answers,
     imported_definition_dir = file.path(artifact_root, "imports"),
     readline_with_navigation = function(prompt) {
       prompts <<- c(prompts, prompt)
+      if (grepl("Require no prior exposure", prompt, fixed = TRUE)) return("no")
       answer <- answers[[1L]]
       answers <<- answers[-1L]
       answer
@@ -128,6 +129,7 @@ test_that("supported ACP scope draft becomes editable checklist defaults", {
     imported_definition_dir = file.path(artifact_root, "imports"),
     readline_with_navigation = function(prompt) {
       prompts <<- c(prompts, prompt)
+      if (grepl("Require no prior exposure", prompt, fixed = TRUE)) return("no")
       answer <- answers[[1L]]
       answers <<- answers[-1L]
       answer
@@ -249,6 +251,7 @@ test_that("reviewed concept disposition reaches concept review after scope prefl
         asked_checklist <<- TRUE
         return("/ohdsi Does prior observation mean washout?")
       }
+      if (grepl("Require no prior exposure", prompt, fixed = TRUE)) return("no")
       if (grepl("Confirm scope", prompt, fixed = TRUE)) return("CONFIRM")
       if (grepl("Type APPROVE to continue", prompt, fixed = TRUE)) {
         if (!asked_coverage) {
@@ -334,7 +337,7 @@ test_that("one unresolved requirement does not label the whole scope unresolved"
   output <- capture.output(result <- .studyAgentSlashCreateComputableRoleSelectionFresh(
     "target", "Adults using baclofen", slashOhdsiAcpClient::acp_client(check = FALSE), root,
     file.path(root, "imports"), offer_scope_draft = TRUE,
-    readline_with_navigation = function(prompt) if (grepl("Confirm scope", prompt, fixed = TRUE)) "CONFIRM" else "",
+    readline_with_navigation = function(prompt) if (grepl("Require no prior exposure", prompt, fixed = TRUE)) "no" else if (grepl("Confirm scope", prompt, fixed = TRUE)) "CONFIRM" else "",
     write_json = function(value, path) jsonlite::write_json(value, path, auto_unbox = TRUE)
   ))
   expect_identical(result$action, "retry")
@@ -372,6 +375,7 @@ test_that("a user can reject a mistaken proposed requirement and preserve the de
     "outcome", "example condition", slashOhdsiAcpClient::acp_client(check = FALSE), root,
     file.path(root, "imports"), offer_scope_draft = TRUE,
     readline_with_navigation = function(prompt) {
+      if (grepl("Require no prior exposure", prompt, fixed = TRUE)) return("no")
       if (grepl("Confirm scope", prompt, fixed = TRUE)) return("CONFIRM")
       if (grepl("Type APPROVE to continue", prompt, fixed = TRUE) || grepl("Choice [1, 2, or 3]", prompt, fixed = TRUE) || grepl("Type NOT REQUIRED", prompt, fixed = TRUE)) {
         value <- actions[[1L]]
@@ -419,6 +423,7 @@ test_that("matching checklist decisions and clinical content need one coverage a
     "outcome", "example event including both clinical forms", slashOhdsiAcpClient::acp_client(check = FALSE), root,
     file.path(root, "imports"), offer_scope_draft = TRUE,
     readline_with_navigation = function(prompt) {
+      if (grepl("Require no prior exposure", prompt, fixed = TRUE)) return("no")
       if (grepl("Confirm scope", prompt, fixed = TRUE)) return("CONFIRM")
       if (grepl("Type APPROVE to continue", prompt, fixed = TRUE)) { approval_count <<- approval_count + 1L; return("APPROVE") }
       ""
@@ -458,6 +463,7 @@ test_that("a matching proposed index term reaches approval without dropping its 
   output <- capture.output(result <- .studyAgentSlashCreateComputableRoleSelectionFresh(
     "target", "example drug exposure", slashOhdsiAcpClient::acp_client(check = FALSE), root, file.path(root, "imports"),
     offer_scope_draft = TRUE, readline_with_navigation = function(prompt) {
+      if (grepl("Require no prior exposure", prompt, fixed = TRUE)) return("no")
       if (grepl("Confirm scope", prompt, fixed = TRUE)) return("CONFIRM")
       if (grepl("Type APPROVE to continue", prompt, fixed = TRUE)) { approval_count <<- approval_count + 1L; return("APPROVE") }
       ""
@@ -470,6 +476,51 @@ test_that("a matching proposed index term reaches approval without dropping its 
   expect_identical(result$reviewed[[1]]$text, "Example drug exposure")
   expect_true(any(grepl("Review the full text of each requirement", output, fixed = TRUE)))
   expect_length(ledger$excluded_proposals, 0L)
+})
+
+test_that("drug-free lookback is separately confirmed and retained in the scope", {
+  root <- tempfile("drug-free-scope-")
+  dir.create(root)
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+  lookback_context <- NULL
+  local_mocked_bindings(
+    .studyAgentSlashAcpPhenotypeMakeComputable = function(...) {
+      args <- list(...)
+      if (isTRUE(args$scope_draft)) return(list(scope_draft = list(
+        status = "supported", index_event = "example drug", domain = "Drug", entry_limit = "First",
+        prior_observation_days = 180L, exit_strategy = "observation",
+        open_questions = list(list(text = "Does first prescription require a drug-free lookback?")),
+        proposed_constraints = list(list(id = "washout", text = "Example drug", kind = "index_event", parameters = list(term = "example drug"), disposition = "scope_logic"))
+      ), scope_dispositions = list(dispositions = list(scope_logic = list(), concept_review = list(), needs_clarification = list()))))
+      if (isTRUE(args$coverage_preflight)) return(list(status = "scope_coverage_ready", scope_coverage = list(complete = TRUE, results = list(
+        list(id = "washout", status = "covered", evidence = list(suggested_disposition = "scope_logic"))))))
+      list(status = "needs_concept_review")
+    },
+    .studyAgentSlashPmcReviewHandoff = function(..., reviewed_requirements) list(action = "retry", reviewed = reviewed_requirements),
+    .package = "slashOhdsiStrategusAssistant"
+  )
+  result <- .studyAgentSlashCreateComputableRoleSelectionFresh(
+    "target", "new users of example drug", slashOhdsiAcpClient::acp_client(check = FALSE), root, file.path(root, "imports"),
+    offer_scope_draft = TRUE, readline_with_navigation = function(prompt) {
+      if (grepl("Require no prior exposure", prompt, fixed = TRUE)) return("y")
+      if (grepl("Drug-free lookback duration", prompt, fixed = TRUE)) return("365")
+      if (grepl("Revised prior continuous observation days", prompt, fixed = TRUE)) return("365")
+      if (grepl("Prior record rule", prompt, fixed = TRUE)) return("overlaps")
+      if (grepl("Confirm scope", prompt, fixed = TRUE)) return("CONFIRM")
+      if (grepl("Type APPROVE to continue", prompt, fixed = TRUE)) return("APPROVE")
+      ""
+    }, set_dialogue_context = function(stage, role, context) {
+      if (grepl("Prior record rule", context$active_prompt %||% "", fixed = TRUE)) lookback_context <<- context
+    }, write_json = function(value, path) jsonlite::write_json(value, path, auto_unbox = TRUE)
+  )
+  scope <- jsonlite::read_json(file.path(root, "phenotype-make-computable", "target", "confirmed-scope.json"), simplifyVector = FALSE)
+  expect_identical(scope$drug_free_lookback$days, 365L)
+  expect_identical(scope$drug_free_lookback$event_rule, "overlaps")
+  expect_identical(scope$drug_free_lookback$end_day, -1L)
+  expect_identical(scope$prior_observation, 365L)
+  expect_identical(lookback_context$entered_scope_values$days, 365L)
+  expect_identical(lookback_context$entered_scope_values$lookback_choice, "y")
+  expect_identical(result$reviewed[[1]]$disposition, "scope_logic")
 })
 
 test_that("a different proposed index term remains blocked and explains its choices", {
@@ -496,6 +547,7 @@ test_that("a different proposed index term remains blocked and explains its choi
   output <- capture.output(result <- .studyAgentSlashCreateComputableRoleSelectionFresh(
     "target", "other drug", slashOhdsiAcpClient::acp_client(check = FALSE), root, file.path(root, "imports"),
     offer_scope_draft = TRUE, readline_with_navigation = function(prompt) {
+      if (grepl("Require no prior exposure", prompt, fixed = TRUE)) return("no")
       if (grepl("Confirm scope", prompt, fixed = TRUE)) return("CONFIRM")
       if (grepl("Choice [1, 2, or 3]", prompt, fixed = TRUE)) return("2")
       if (grepl("Type APPROVE to continue", prompt, fixed = TRUE)) { value <- review_actions[[1L]]; review_actions <<- review_actions[-1L]; return(value) }
@@ -531,6 +583,7 @@ test_that("an incomplete ACP coverage report cannot be approved", {
   output <- capture.output(result <- .studyAgentSlashCreateComputableRoleSelectionFresh(
     "target", "event", slashOhdsiAcpClient::acp_client(check = FALSE), root, file.path(root, "imports"),
     offer_scope_draft = TRUE, readline_with_navigation = function(prompt) {
+      if (grepl("Require no prior exposure", prompt, fixed = TRUE)) return("no")
       if (grepl("Confirm scope", prompt, fixed = TRUE)) return("CONFIRM")
       if (grepl("Type APPROVE", prompt, fixed = TRUE)) approval_prompted <<- TRUE
       ""
@@ -563,6 +616,7 @@ test_that("unsupported ACP scope draft presents open scope work before the check
     imported_definition_dir = file.path(artifact_root, "imports"),
     readline_with_navigation = function(prompt) {
       prompts <<- c(prompts, prompt)
+      if (grepl("Require no prior exposure", prompt, fixed = TRUE)) return("no")
       answer <- answers[[1L]]
       answers <<- answers[-1L]
       answer
@@ -611,6 +665,7 @@ test_that("drug-plus-condition scope draft requires a human evidence window", {
     imported_definition_dir = file.path(artifact_root, "imports"),
     readline_with_navigation = function(prompt) {
       prompts <<- c(prompts, prompt)
+      if (grepl("Require no prior exposure", prompt, fixed = TRUE)) return("no")
       answer <- answers[[1L]]
       answers <<- answers[-1L]
       answer
@@ -658,6 +713,7 @@ test_that("condition-plus-Visit scope draft requires an explicit overlap mode", 
     imported_definition_dir = file.path(artifact_root, "imports"),
     readline_with_navigation = function(prompt) {
       prompts <<- c(prompts, prompt)
+      if (grepl("Require no prior exposure", prompt, fixed = TRUE)) return("no")
       answer <- answers[[1L]]
       answers <<- answers[-1L]
       answer

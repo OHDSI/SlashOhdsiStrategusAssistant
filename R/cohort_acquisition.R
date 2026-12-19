@@ -672,7 +672,7 @@
   context_environment <- environment()
   prompt <- function(text) {
     if (!identical(dialogue_phase, "coverage_review")) {
-      fields <- c("index_event", "domain", "entry_limit", "prior_observation", "vocabulary", "exit_strategy", "supporting_term", "start_days", "end_days", "visit_term", "visit_overlap_mode", "scope")
+      fields <- c("index_event", "domain", "entry_limit", "prior_observation", "vocabulary", "exit_strategy", "lookback_choice", "days", "event_rule", "supporting_term", "start_days", "end_days", "visit_term", "visit_overlap_mode", "scope")
       known <- fields[vapply(fields, exists, logical(1), envir = context_environment, inherits = FALSE)]
       set_dialogue_context(paste0(tolower(role_label), "_selection"), role_label, context = list(
         review_step = dialogue_phase, active_prompt = text,
@@ -719,6 +719,7 @@
         scope_draft_status = suggested_scope$status %||% "unavailable",
         proposed_constraints = proposed_constraints,
         open_questions = open_questions,
+        knowledge_provenance = scope_draft_response$knowledge_provenance %||% list(),
         reviewed_requirements = list(),
         approval = "pending"
       )
@@ -840,6 +841,9 @@
     cat("Enter First or All. This field has no default because it changes cohort-entry behavior.\n")
   }
   draft_prior <- scope_defaults$prior_observation_days %||% 365L
+  if (identical(domain, "Drug")) {
+    cat("Prior continuous observation specifies how long the person was observable; it does not exclude prior drug exposures. An exposure-free lookback is a separate cohort rule.\n")
+  }
   repeat {
     prior_raw <- prompt(sprintf("Required prior continuous observation days [%s]: ", draft_prior))
     if (is_back_signal(prior_raw)) return(prior_raw)
@@ -872,6 +876,44 @@
   scope <- list(index_event = index_event, criterion_domains = criterion_domains, entry_limit = entry_limit,
                 prior_observation = prior_observation, index_day_boundary = "included", windows = "none",
                 exit_strategy = exit_strategy, visit_overlap = FALSE)
+  if (identical(domain, "Drug")) {
+    cat("An optional drug-free lookback checks for prior records of the same reviewed drug concept set. It is distinct from prior observation.\n")
+    repeat {
+      lookback_choice <- tolower(prompt("Require no prior exposure to this drug in a specified window? [yes/no; required]: "))
+      if (is_back_signal(lookback_choice)) return(lookback_choice)
+      if (lookback_choice %in% c("y", "yes", "n", "no")) break
+      cat("Enter yes or no. This is a separate decision from prior observation.\n")
+    }
+    if (lookback_choice %in% c("y", "yes")) {
+      repeat {
+        days_raw <- prompt("Drug-free lookback duration in days (required): ")
+        if (is_back_signal(days_raw)) return(days_raw)
+        days <- suppressWarnings(as.integer(days_raw))
+        if (!is.na(days) && days >= 1L && grepl("^[0-9]+$", days_raw)) break
+        cat("Enter a positive whole-number lookback duration.\n")
+      }
+      while (prior_observation < days) {
+        cat("This guided rule requires prior continuous observation at least as long as the lookback. Review the observation duration.\n")
+        revised_raw <- prompt(sprintf("Revised prior continuous observation days (at least %s; required): ", days))
+        if (is_back_signal(revised_raw)) return(revised_raw)
+        revised <- suppressWarnings(as.integer(revised_raw))
+        if (!is.na(revised) && grepl("^[0-9]+$", revised_raw) && revised >= days) {
+          prior_observation <- revised
+          scope$prior_observation <- revised
+        } else {
+          cat(sprintf("Enter a whole number of at least %s days.\n", days))
+        }
+      }
+      cat("Choose whether prior records count when they start in the window, or whenever they overlap it. Overlap can include records starting outside the current observation period and uses an exposure end date that Circe may infer when missing. The window ends the day before index; index-day records are not excluded.\n")
+      repeat {
+        event_rule <- tolower(prompt("Prior record rule [starts or overlaps; required]: "))
+        if (is_back_signal(event_rule)) return(event_rule)
+        if (event_rule %in% c("starts", "overlaps")) break
+        cat("Choose starts or overlaps.\n")
+      }
+      scope$drug_free_lookback <- list(concept_set = index_event, days = days, event_rule = event_rule, end_day = -1L)
+    }
+  }
   if (nzchar(vocabulary)) scope$criterion_vocabularies <- setNames(list(list(vocabulary)), index_event)
   composition_path <- file.path(output_dir, "phenotype-conversion", tolower(role_label), "composition-seed.json")
   composition <- if (file.exists(composition_path)) tryCatch(jsonlite::read_json(composition_path, simplifyVector = FALSE), error = function(e) NULL) else NULL
@@ -972,6 +1014,10 @@
       scope$visit_overlap_mode <- visit_overlap_mode
     }
   }
+  if (!is.null(scope$drug_free_lookback) && (!is.null(scope$temporal_followup) || !is.null(scope$supporting_condition_occurrence) || isTRUE(scope$visit_overlap))) {
+    cat("This guided drug-free lookback currently supports a direct Drug entry without additional cohort criteria. Return to revise the scope or use further authoring.\n")
+    return(list(action = "retry"))
+  }
   write_json(scope, file.path(artifact_dir, "confirmed-scope.json"))
   cat(sprintf("Confirmed scope draft written to %s.\n", file.path(artifact_dir, "confirmed-scope.json")))
   .studyAgentSlashPmcPrintScope(scope)
@@ -1050,7 +1096,7 @@
       if (identical(item$disposition %||% "scope_logic", "needs_clarification") &&
           !(item$id %||% "") %in% manually_edited &&
           identical(result$status, "covered") && identical(result$evidence$suggested_disposition %||% "", "scope_logic") &&
-          (item$kind %||% "") %in% c("index_event", "domain", "entry_limit", "prior_observation", "exit_strategy")) {
+          (item$kind %||% "") %in% c("index_event", "domain", "entry_limit", "prior_observation", "drug_free_lookback", "exit_strategy")) {
         proposed_constraints[[i]]$disposition <- "scope_logic"
       }
     }
