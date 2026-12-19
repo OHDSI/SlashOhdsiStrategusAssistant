@@ -9,14 +9,14 @@ Sys.setenv(
 )
 .libPaths(unique(c(hades_lib, .libPaths())))
 
-remotes::install_local(
-  slashOhdsiAcpClient_repo_local,
-  lib = hades_lib,
-  dependencies = FALSE,
-  upgrade = "never",
-  force = TRUE,
-  build = FALSE
-)
+## remotes::install_local(
+##   slashOhdsiAcpClient_repo_local,
+##   lib = hades_lib,
+##   dependencies = FALSE,
+##   upgrade = "never",
+##   force = TRUE,
+##   build = FALSE
+## )
 
 remotes::install_local(
   slashOhdsiStrategusAssistant_repo_local,

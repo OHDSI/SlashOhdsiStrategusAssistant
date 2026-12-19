@@ -505,7 +505,7 @@ test_that("drug-free lookback is separately confirmed and retained in the scope"
       if (grepl("Require no prior exposure", prompt, fixed = TRUE)) return("y")
       if (grepl("Drug-free lookback duration", prompt, fixed = TRUE)) return("365")
       if (grepl("Revised prior continuous observation days", prompt, fixed = TRUE)) return("365")
-      if (grepl("Prior record rule", prompt, fixed = TRUE)) return("overlaps")
+      if (grepl("Prior record rule", prompt, fixed = TRUE)) return("overlap")
       if (grepl("Confirm scope", prompt, fixed = TRUE)) return("CONFIRM")
       if (grepl("Type APPROVE to continue", prompt, fixed = TRUE)) return("APPROVE")
       ""
@@ -728,4 +728,18 @@ test_that("condition-plus-Visit scope draft requires an explicit overlap mode", 
   expect_identical(scope$criterion_domains[["emergency room or inpatient visit"]], "Visit")
   expect_true(scope$visit_overlap)
   expect_identical(scope$visit_overlap_mode, "entry")
+})
+
+
+test_that("confirmed lookback explanation states overlap bounds and distinguishes starts", {
+  scope <- list(drug_free_lookback = list(concept_set = "Baclofen", days = 365L, end_day = -1L, event_rule = "overlaps"))
+  overlap <- .studyAgentSlashPmcScopeExplanation(scope)
+  expect_match(overlap, "starts on or before day -1 and ends on or after day -365", fixed = TRUE)
+  expect_match(overlap, "separate from prior continuous observation", fixed = TRUE)
+  expect_match(overlap, "Records outside the observation period can count", fixed = TRUE)
+  scope$drug_free_lookback$event_rule <- "starts"
+  starts <- .studyAgentSlashPmcScopeExplanation(scope)
+  expect_match(starts, "starts on any day from -365 through -1", fixed = TRUE)
+  expect_false(grepl("ends on or after", starts, fixed = TRUE))
+  expect_identical(.studyAgentSlashPmcScopeExplanation(list()), "")
 })

@@ -312,6 +312,26 @@
   paste(lines, collapse = "\n")
 }
 
+# Describe the confirmed guided lookback independently of Circe's print-friendly wording.
+.studyAgentSlashPmcScopeExplanation <- function(scope) {
+  x <- scope$drug_free_lookback
+  if (!is.list(x) || !isTRUE(x$end_day == -1L) || !x$event_rule %in% c("starts", "overlaps")) return("")
+  days <- suppressWarnings(as.integer(x$days))
+  if (length(days) != 1L || is.na(days) || days < 1L) return("")
+  name <- as.character(x$concept_set %||% "")
+  if (length(name) != 1L || !nzchar(name)) return("")
+  rule <- if (identical(x$event_rule, "overlaps")) {
+    sprintf("starts on or before day -1 and ends on or after day -%s", days)
+  } else {
+    sprintf("starts on any day from -%s through -1", days)
+  }
+  paste(c("### Confirmed Scope: Drug-Free Lookback", "",
+    sprintf("A candidate is excluded if a record in the reviewed %s concept set %s relative to index.", name, rule),
+    "The window excludes index day. This rule is separate from prior continuous observation.",
+    if (identical(x$event_rule, "overlaps")) "Records outside the observation period can count; Circe may infer a missing drug-exposure end date." else NULL,
+    "This explanation describes the confirmed scope; review the generated definition and concept policy."), collapse = "\n")
+}
+
 .studyAgentSlashPmcEmit <- function(client, narrative, scope, concept_sets, artifact_dir, imported_definition_dir, write_json, readline_with_navigation = readline, approval_path = file.path(artifact_dir, "concept-set-approval.json"), role_label = "cohort") {
   requirement_ledger <- tryCatch(
     jsonlite::read_json(file.path(artifact_dir, "scope-authoring-requirements.json"), simplifyVector = FALSE),
@@ -341,6 +361,8 @@
   readable <- .studyAgentSlashCirceDefinitionPrintFriendly(cohort)
   if (inherits(readable, "error")) cat(sprintf("Could not render a print-friendly Circe definition: %s\n", conditionMessage(readable))) else {
     readable <- paste(as.character(readable), collapse = "")
+    scope_explanation <- .studyAgentSlashPmcScopeExplanation(scope)
+    if (nzchar(scope_explanation)) readable <- paste(scope_explanation, readable, sep = "\n\n")
     approved_sets <- .studyAgentSlashPmcApprovedConceptSetPrintFriendly(artifact_dir, approval_path)
     if (nzchar(approved_sets)) readable <- paste(readable, approved_sets, sep = "\n\n")
     markdown_path <- file.path(artifact_dir, "cohort-definition-readable.md")

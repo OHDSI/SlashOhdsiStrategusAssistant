@@ -357,6 +357,10 @@ runStrategusIncidenceShell <- function(outputDir = "demo-strategus-cohort-incide
       cat("Specify any outcome timing relative to target cohort entry here; confirm the start and end boundaries for your study.\n")
     }
     print_time_at_risk_settings(settings)
+    if (isTRUE(interactive)) {
+      cat("TAR start/end anchors refer to the target cohort start/end, regardless of the TAR name. If the target exits at observation end, an end-anchored TAR does not end at the drug exposure end.\n")
+      cat("Review outcome cohort exit and era settings too: observation-end exit can merge multiple outcome events into one era, affecting which event starts are available for analysis.\n")
+    }
     if (!isTRUE(interactive)) return(settings)
     use_current_settings <- prompt_yesno_deferred_back("Use these time-at-risk and strata settings?", TRUE, field_back_message)
     if (isTRUE(use_current_settings)) return(settings)

@@ -864,6 +864,8 @@
   repeat {
     cat("How will persons exit the cohort?\n")
     cat("  `observation` End at the end of continuous observation (default; currently supported).\n")
+    if (identical(tolower(role_label), "target")) cat("For a target, observation-end exit makes the cohort last until observation ends; it is not the end of the drug exposure record.\n")
+    if (identical(tolower(role_label), "outcome")) cat("For an outcome, observation-end exit can cause multiple events to merge into a cohort era starting at the first event. Review whether that represents your outcome.\n")
     exit_strategy <- tolower(prompt("Exit strategy [observation]: "))
     if (is_back_signal(exit_strategy)) return(exit_strategy)
     if (!nzchar(exit_strategy) || identical(exit_strategy, "observation")) {
@@ -906,8 +908,10 @@
       }
       cat("Choose whether prior records count when they start in the window, or whenever they overlap it. Overlap can include records starting outside the current observation period and uses an exposure end date that Circe may infer when missing. The window ends the day before index; index-day records are not excluded.\n")
       repeat {
-        event_rule <- tolower(prompt("Prior record rule [starts or overlaps; required]: "))
+        event_rule <- tolower(trimws(prompt("Prior record rule [starts or overlaps; required]: ")))
         if (is_back_signal(event_rule)) return(event_rule)
+        if (identical(event_rule, "overlap")) event_rule <- "overlaps"
+        if (identical(event_rule, "start")) event_rule <- "starts"
         if (event_rule %in% c("starts", "overlaps")) break
         cat("Choose starts or overlaps.\n")
       }
