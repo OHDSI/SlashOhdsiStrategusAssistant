@@ -995,6 +995,24 @@
   dialogue_phase <- "coverage_review"
   excluded_constraints <- list()
   manually_edited <- character()
+  matched_index_proposals <- character()
+  # A draft may classify an index term as concept review even though its
+  # machine-readable index term exactly matches the confirmed checklist. The
+  # original draft remains in the ledger; ACP still checks the resulting
+  # scope disposition, and the user reviews the full requirement before approval.
+  for (i in seq_along(proposed_constraints)) {
+    item <- proposed_constraints[[i]]
+    params <- item$parameters %||% list()
+    term <- params$term
+    if (identical(item$kind %||% "", "index_event") &&
+        identical(item$disposition %||% "scope_logic", "concept_review") &&
+        identical(names(params), "term") && is.character(term) && length(term) == 1L &&
+        !is.na(term) && nzchar(trimws(term)) &&
+        identical(tolower(trimws(term)), tolower(trimws(scope$index_event)))) {
+      proposed_constraints[[i]]$disposition <- "scope_logic"
+      matched_index_proposals <- union(matched_index_proposals, item$id %||% "")
+    }
+  }
   repeat {
     invalid_disposition <- vapply(proposed_constraints, function(item) {
       !((item$disposition %||% "scope_logic") %in% names(disposition_catalog))
@@ -1038,17 +1056,30 @@
     }
     unresolved <- which(vapply(proposed_constraints, function(item) identical(item$disposition %||% "scope_logic", "needs_clarification"), logical(1)))
     cat("\nScope coverage review:\n")
+    cat("Review the full text of each requirement. Clinical concepts are selected in the next stage; scope coverage does not confirm concept completeness.\n")
     for (i in seq_along(proposed_constraints)) {
       item <- proposed_constraints[[i]]
       result <- if (!is.null(preflight)) preflight$scope_coverage$results[[i]] %||% list() else list()
       label <- if (i %in% unresolved) {
         "Needs your decision"
+      } else if ((item$id %||% "") %in% matched_index_proposals && identical(result$status %||% "", "covered")) {
+        "Index term matches confirmed scope; review the full requirement"
       } else if (is.null(preflight) && !i %in% unresolved) {
-        if (identical(item$disposition %||% "scope_logic", "concept_review")) "For concept-set review (pending coverage check)" else "Scope logic (pending coverage check)"
+        if (identical(item$disposition %||% "scope_logic", "concept_review")) "Carry forward to concept-set review (pending coverage check)" else "Scope logic (pending coverage check)"
       } else {
-        switch(result$status %||% "", covered = "Implemented in scope", concept_review = "For concept-set review", requires_additional_authoring = "Requires additional authoring", "Needs your decision")
+        switch(result$status %||% "", covered = "Implemented in scope", concept_review = "Carry forward to concept-set review", requires_additional_authoring = "Requires additional authoring", "Needs your decision")
       }
       cat(sprintf("%s. %s: %s\n", i, label, item$text %||% ""))
+      if ((item$id %||% "") %in% matched_index_proposals && identical(result$status %||% "", "covered")) {
+        cat("   Only the index term was matched. If this text also requires a cohort rule absent from the confirmed scope, return and revise the statement or use further authoring.\n")
+      }
+      if (identical(result$status %||% "", "requires_additional_authoring")) {
+        if (identical(item$kind %||% "", "index_event") && !is.null(item$parameters$term)) {
+          cat(sprintf("   The proposed index term '%s' does not match the confirmed index term '%s', or its disposition cannot be checked as scope logic.\n", item$parameters$term, scope$index_event))
+        } else {
+          cat("   The confirmed checklist does not establish this entire requirement under its recorded type and handling. Review the item or return to revise the scope.\n")
+        }
+      }
       if (i %in% unresolved && nzchar(trimws(as.character(item$disposition_reason %||% "")))) cat(sprintf("   Why: %s\n", item$disposition_reason))
     }
     if (length(unresolved)) {
@@ -1075,12 +1106,22 @@
       if (is.na(selected) || selected < 1L || selected > length(proposed_constraints)) { cat("Enter a valid requirement number.\n"); next }
       cat(sprintf("Requirement: %s\n", proposed_constraints[[selected]]$text %||% ""))
       cat("How should this requirement be handled?\n")
-      cat("1. Cohort definition: check whether the confirmed scope implements the requirement.\n")
-      cat("2. Concept selection: consider it when choosing concepts; this does not implement timing, age, or other cohort rules.\n")
+      selected_item <- proposed_constraints[[selected]]
+      scope_choice_available <- !identical(selected_item$kind %||% "", "clinical_concept")
+      if (scope_choice_available) {
+        cat("1. Cohort definition: check whether the confirmed scope implements the requirement.\n")
+      } else {
+        cat("1. Cohort definition: this clinical-content item cannot be checked as a cohort rule. If it includes an additional rule, return and revise the statement or use further authoring.\n")
+      }
+      concept_choice_available <- (selected_item$kind %||% "") %in% c("clinical_concept", "other")
+      if (concept_choice_available) {
+        cat("2. Concept selection: consider it when choosing concepts; this does not implement timing, age, or other cohort rules.\n")
+      } else {
+        cat("2. Concept selection: unavailable for this requirement type; concept choice alone cannot implement a cohort rule.\n")
+      }
       cat("3. Still unclear: leave this requirement unresolved.\n")
       cat("4. Not a narrative requirement: remove this AI-proposed item from coverage, retaining your decision in the review ledger.\n")
       cat("Enter a choice number, or press Enter to keep the current choice. Use /ohdsi followed by a question for guidance, or /back to return to cohort-source selection.\n")
-      selected_item <- proposed_constraints[[selected]]
       set_dialogue_context(paste0(tolower(role_label), "_selection"), role_label, context = list(
         review_step = "phenotype_disposition_review",
         role_statement = substr(narrative, 1L, 1000L),
@@ -1088,6 +1129,9 @@
           kind = selected_item$kind %||% "", disposition = selected_item$disposition %||% "scope_logic",
           rationale = substr(selected_item$disposition_reason %||% "", 1L, 500L)),
         confirmed_scope = scope,
+        selected_coverage = coverage_results[[selected]],
+        concept_selection_available = concept_choice_available,
+        scope_check_available = scope_choice_available,
         disposition_choices = disposition_catalog,
         guidance_boundary = "Explain the choices and consequences. Do not choose clinical criteria or imply that concept selection implements timing or age rules."
       ))
@@ -1108,6 +1152,14 @@
       }
       if (choice %in% c("1", "2", "3")) choice <- c("scope_logic", "concept_review", "needs_clarification")[[as.integer(choice)]]
       if (!choice %in% names(disposition_catalog)) { cat("Choose a listed disposition.\n"); next }
+      if (identical(choice, "scope_logic") && !scope_choice_available) {
+        cat("This clinical-content item cannot be checked as a cohort rule. Return and revise the statement or use further authoring if it includes such a rule.\n")
+        next
+      }
+      if (identical(choice, "concept_review") && !concept_choice_available) {
+        cat("Concept selection is unavailable for this requirement type. Check the cohort definition, leave it unclear, or correct the AI proposal.\n")
+        next
+      }
       if (identical(choice, "concept_review") && identical(selected_item$kind %||% "", "other")) {
         confirmation <- prompt("Type CLINICAL CONTENT to confirm this item contains only clinical concept-selection content and no cohort, age, timing, or observation rule: ")
         if (!identical(confirmation, "CLINICAL CONTENT")) next

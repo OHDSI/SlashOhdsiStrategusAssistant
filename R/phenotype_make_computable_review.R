@@ -519,6 +519,12 @@ Atlas cohort draft created from the validated R artifact.
     for (item in concept_guidance) cat(sprintf("- %s\n", item$text %||% ""))
     cat("Concept inclusion and policy require your explicit approval.\n\n")
   }
+  index_guidance <- Filter(function(item) identical(item$kind %||% "", "index_event") && identical(item$disposition %||% "scope_logic", "scope_logic"), reviewed_requirements)
+  if (length(index_guidance)) {
+    cat("Review whether the selected concepts represent the clinical content of these index requirements. Cohort rules remain in the confirmed scope:\n")
+    for (item in index_guidance) cat(sprintf("- %s\n", item$text %||% ""))
+    cat("\n")
+  }
   runs <- review$concept_provenance$search_runs %||% list()
   for (run in runs) {
     label <- run$concept_set_name %||% "candidate search"

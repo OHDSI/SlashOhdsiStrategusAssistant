@@ -256,11 +256,11 @@ test_that("reviewed concept disposition reaches concept review after scope prefl
           return("/ohdsi What happens after this review?")
         }
         review_prompt_count <<- review_prompt_count + 1L
-        return(if (review_prompt_count == 1L) "1" else "APPROVE")
+        return(if (review_prompt_count <= 2L) "1" else "APPROVE")
       }
       if (grepl("Choice [1, 2, or 3]", prompt, fixed = TRUE)) {
         choice_prompt_count <<- choice_prompt_count + 1L
-        return(if (choice_prompt_count == 1L) "/ohdsi How should I handle this requirement?" else "2")
+        return(if (choice_prompt_count == 1L) "/ohdsi How should I handle this requirement?" else if (choice_prompt_count == 2L) "1" else "2")
       }
       ""
     }
@@ -293,8 +293,8 @@ test_that("reviewed concept disposition reaches concept review after scope prefl
     write_json = function(value, path) jsonlite::write_json(value, path, auto_unbox = TRUE)
   )
   expect_identical(result$reviewed[[1]]$disposition, "concept_review")
-  expect_identical(review_prompt_count, 2L)
-  expect_identical(choice_prompt_count, 2L)
+  expect_identical(review_prompt_count, 3L)
+  expect_identical(choice_prompt_count, 3L)
   expect_identical(checklist_context$legacy_context$review_step, "phenotype_scope_checklist")
   expect_identical(checklist_context$legacy_context$entered_scope_values$domain, "Condition")
   expect_match(coverage_context$legacy_context$concept_review_options, "CSV review", fixed = TRUE)
@@ -431,6 +431,85 @@ test_that("matching checklist decisions and clinical content need one coverage a
   expect_identical(result$reviewed[[2]]$disposition, "concept_review")
   expect_identical(ledger$confirmed_scope$entry_limit, "All")
   expect_identical(ledger$approval, "accepted_after_scope_confirmation")
+})
+
+test_that("a matching proposed index term reaches approval without dropping its requirement", {
+  root <- tempfile("scope-index-disposition-")
+  dir.create(root)
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+  approval_count <- 0L
+  local_mocked_bindings(
+    .studyAgentSlashAcpPhenotypeMakeComputable = function(...) {
+      args <- list(...)
+      if (isTRUE(args$scope_draft)) return(list(scope_draft = list(
+        status = "supported", index_event = "example drug", domain = "Drug", entry_limit = "First",
+        prior_observation_days = 0L, exit_strategy = "observation",
+        proposed_constraints = list(list(id = "index", text = "Example drug exposure", kind = "index_event", parameters = list(term = "example drug"), disposition = "concept_review"))
+      ), scope_dispositions = list(dispositions = list(scope_logic = list(), concept_review = list(), needs_clarification = list()))))
+      if (isTRUE(args$coverage_preflight)) {
+        expect_identical(args$reviewed_requirements[[1]]$disposition, "scope_logic")
+        return(list(status = "scope_coverage_ready", scope_coverage = list(complete = TRUE, results = list(list(id = "index", status = "covered")))))
+      }
+      list(status = "needs_concept_review")
+    },
+    .studyAgentSlashPmcReviewHandoff = function(..., reviewed_requirements) list(action = "retry", reviewed = reviewed_requirements),
+    .package = "slashOhdsiStrategusAssistant"
+  )
+  output <- capture.output(result <- .studyAgentSlashCreateComputableRoleSelectionFresh(
+    "target", "example drug exposure", slashOhdsiAcpClient::acp_client(check = FALSE), root, file.path(root, "imports"),
+    offer_scope_draft = TRUE, readline_with_navigation = function(prompt) {
+      if (grepl("Confirm scope", prompt, fixed = TRUE)) return("CONFIRM")
+      if (grepl("Type APPROVE to continue", prompt, fixed = TRUE)) { approval_count <<- approval_count + 1L; return("APPROVE") }
+      ""
+    }, write_json = function(value, path) jsonlite::write_json(value, path, auto_unbox = TRUE)
+  ))
+  ledger <- jsonlite::read_json(file.path(root, "phenotype-make-computable", "target", "scope-authoring-requirements.json"), simplifyVector = FALSE)
+  expect_identical(approval_count, 1L)
+  expect_identical(ledger$proposed_constraints[[1]]$disposition, "concept_review")
+  expect_identical(result$reviewed[[1]]$disposition, "scope_logic")
+  expect_identical(result$reviewed[[1]]$text, "Example drug exposure")
+  expect_true(any(grepl("Review the full text of each requirement", output, fixed = TRUE)))
+  expect_length(ledger$excluded_proposals, 0L)
+})
+
+test_that("a different proposed index term remains blocked and explains its choices", {
+  root <- tempfile("scope-index-mismatch-")
+  dir.create(root)
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+  review_actions <- c("APPROVE", "1", "")
+  captured_context <- NULL
+  local_mocked_bindings(
+    .studyAgentSlashAcpPhenotypeMakeComputable = function(...) {
+      args <- list(...)
+      if (isTRUE(args$scope_draft)) return(list(scope_draft = list(
+        status = "supported", index_event = "selected drug", domain = "Drug", entry_limit = "First",
+        prior_observation_days = 0L, exit_strategy = "observation",
+        proposed_constraints = list(list(id = "index", text = "Other drug", kind = "index_event", parameters = list(term = "other drug"), disposition = "concept_review"))
+      ), scope_dispositions = list(dispositions = list(scope_logic = list(), concept_review = list(), needs_clarification = list()))))
+      if (isTRUE(args$coverage_preflight)) {
+        expect_identical(args$reviewed_requirements[[1]]$disposition, "concept_review")
+        return(list(status = "needs_additional_authoring", scope_coverage = list(complete = FALSE, results = list(list(id = "index", status = "requires_additional_authoring")))))
+      }
+      list(status = "needs_clarification")
+    }, .package = "slashOhdsiStrategusAssistant"
+  )
+  output <- capture.output(result <- .studyAgentSlashCreateComputableRoleSelectionFresh(
+    "target", "other drug", slashOhdsiAcpClient::acp_client(check = FALSE), root, file.path(root, "imports"),
+    offer_scope_draft = TRUE, readline_with_navigation = function(prompt) {
+      if (grepl("Confirm scope", prompt, fixed = TRUE)) return("CONFIRM")
+      if (grepl("Choice [1, 2, or 3]", prompt, fixed = TRUE)) return("2")
+      if (grepl("Type APPROVE to continue", prompt, fixed = TRUE)) { value <- review_actions[[1L]]; review_actions <<- review_actions[-1L]; return(value) }
+      ""
+    }, set_dialogue_context = function(stage, role, context) {
+      if (identical(context$review_step, "phenotype_disposition_review")) captured_context <<- context
+    }, write_json = function(value, path) jsonlite::write_json(value, path, auto_unbox = TRUE)
+  ))
+  expect_identical(result$action, "retry")
+  expect_true(any(grepl("other drug' does not match the confirmed index term 'selected drug", output, fixed = TRUE)))
+  expect_true(any(grepl("Concept selection is unavailable", output, fixed = TRUE)))
+  expect_true(any(grepl("Resolve the outstanding items", output, fixed = TRUE)))
+  expect_false(captured_context$concept_selection_available)
+  expect_identical(captured_context$selected_coverage$status, "requires_additional_authoring")
 })
 
 test_that("an incomplete ACP coverage report cannot be approved", {
