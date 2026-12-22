@@ -22,7 +22,12 @@ Imports:
     Strategus (>= 1.6.0),
     utils
 Suggests:
+    Capr,
+    CirceR,
+    DBI,
+    duckdb,
     PhenotypeLibrary,
+    SqlRender,
     shiny,
     testthat (>= 3.0.0),
     slashOhdsiAcpClient

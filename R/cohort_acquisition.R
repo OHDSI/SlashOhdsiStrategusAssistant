@@ -690,7 +690,12 @@
   }
   default_narrative <- trimws(as.character(role_statement %||% ""))
   if (!is.null(outcome_guidance)) cat(sprintf("\n%s\n", outcome_guidance))
-  narrative <- prompt(sprintf("Press Enter to build a computable phenotype for the %s, or type a revised statement [%s]: ", tolower(role_label), default_narrative))
+  narrative <- prompt(sprintf("Press Enter to build a computable phenotype for the %s, type a revised statement, or type circe for bounded Drug/Condition authoring [%s]: ", tolower(role_label), default_narrative))
+  if (is_back_signal(narrative)) return(narrative)
+  if (identical(tolower(narrative), "circe")) {
+    return(.studyAgentSlashCirceFirstWorkflow(role_label, default_narrative, client, output_dir,
+      imported_definition_dir, readline_with_navigation, is_back_signal, set_dialogue_context = set_dialogue_context))
+  }
   if (!nzchar(narrative)) narrative <- default_narrative
   if (!nzchar(narrative)) return(list(action = "retry"))
   scope_defaults <- list()
